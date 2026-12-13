@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 "use strict";
 
-const { execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 const { resolve } = require("node:path");
+const pkg = require("../package.json");
 
-const version = process.env.APP_VERSION || require("../package.json").version;
-const repo = process.env.GITHUB_REPOSITORY || "SPlayer-Dev/SPlayer-Next";
+const version = process.env.APP_VERSION || pkg.version;
+const repoUrl = process.env.GITHUB_REPOSITORY
+  ? `https://github.com/${process.env.GITHUB_REPOSITORY}`
+  : pkg.repository.url;
+const format = `--pretty=format:- %s ([%h](${repoUrl}/commit/%H))`;
 const prevSha = process.env.PREV_COMMIT_SHA;
 
 let commits = "";
 try {
   if (prevSha && /^[0-9a-fA-F]+$/.test(prevSha)) {
-    commits = execSync(
-      `git log ${prevSha}..HEAD --pretty=format:"- %s ([%h](https://github.com/${repo}/commit/%H))"`,
-      { encoding: "utf-8" },
-    ).trim();
+    commits = execFileSync("git", ["log", `${prevSha}..HEAD`, format], { encoding: "utf-8" }).trim();
   }
 } catch {
   // Silently fallback if prevSha is not locally available or invalid format
@@ -23,10 +24,7 @@ try {
 
 if (!commits) {
   try {
-    commits = execSync(
-      `git log -n 5 --pretty=format:"- %s ([%h](https://github.com/${repo}/commit/%H))"`,
-      { encoding: "utf-8" },
-    ).trim();
+    commits = execFileSync("git", ["log", "-n", "5", format], { encoding: "utf-8" }).trim();
   } catch {
     commits = "- Routine build update";
   }

@@ -1,7 +1,8 @@
 import { defineConfig, type DefaultTheme } from "vitepress";
+import { PROJECT_REPOSITORY_URL } from "../../shared/constants/project";
 
 const socialLinks: DefaultTheme.SocialLink[] = [
-  { icon: "github", link: "https://github.com/SPlayer-Dev/SPlayer-Next" },
+  { icon: "github", link: PROJECT_REPOSITORY_URL },
 ];
 
 const themeConfig: DefaultTheme.Config = {
@@ -27,7 +28,7 @@ const themeConfig: DefaultTheme.Config = {
         { text: "Privacy Policy", link: "/en/privacy" },
       ],
     },
-    { text: "GitHub", link: "https://github.com/SPlayer-Dev/SPlayer-Next" },
+    { text: "GitHub", link: PROJECT_REPOSITORY_URL },
   ],
   sidebar: [
     {
@@ -85,7 +86,7 @@ const themeConfig: DefaultTheme.Config = {
     copyright: "Copyright © 2025-present imsyy",
   },
   editLink: {
-    pattern: "https://github.com/SPlayer-Dev/SPlayer-Next/blob/dev/docs/:path?plain=1",
+    pattern: `${PROJECT_REPOSITORY_URL}/blob/dev/docs/:path?plain=1`,
     text: "View or edit this page",
   },
   lastUpdated: {

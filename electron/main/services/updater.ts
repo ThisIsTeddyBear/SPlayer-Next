@@ -4,6 +4,7 @@ import { sendToMain } from "@main/utils/broadcast";
 import { store } from "@main/store";
 import { isDev, isMac, isPortable, isAppX } from "@main/utils/config";
 import { updaterLog } from "@main/utils/logger";
+import { PROJECT_RELEASES_URL, PROJECT_REPOSITORY_SLUG } from "@shared/constants/project";
 import type { UpdateEvent, UpdateMeta } from "@shared/types/update";
 import type { UpdateChannel } from "@shared/types/settings";
 
@@ -15,14 +16,10 @@ const { autoUpdater } = electronUpdater;
  */
 const canSelfInstall = !isMac && !isPortable && !isAppX;
 
-/** Releases page URL */
-const RELEASES_URL = "https://github.com/SPlayer-Dev/SPlayer-Next/releases";
-
-/** GitHub provider repository */
-const GITHUB_REPO = { owner: "SPlayer-Dev", repo: "SPlayer-Next" } as const;
+const [owner, repo] = PROJECT_REPOSITORY_SLUG.split("/");
 
 /** Nightly rolling release feed */
-const NIGHTLY_FEED_URL = `${RELEASES_URL}/download/nightly`;
+const NIGHTLY_FEED_URL = `${PROJECT_RELEASES_URL}/download/nightly`;
 
 /** Microsoft Store updates URL */
 const STORE_UPDATES_URL = "ms-windows-store://updates";
@@ -68,7 +65,7 @@ const applyChannel = (): void => {
   autoUpdater.setFeedURL(
     channel === "nightly"
       ? { provider: "generic", url: NIGHTLY_FEED_URL }
-      : { provider: "github", ...GITHUB_REPO },
+      : { provider: "github", owner, repo },
   );
 };
 
@@ -186,7 +183,9 @@ export const quitAndInstall = (): void => {
 /** Open download page: AppX navigates to Microsoft Store, other builds open GitHub Releases */
 export const openDownloadPage = (): void => {
   const tag = getChannel() === "nightly" ? "nightly" : availableVersion && `v${availableVersion}`;
-  const releaseUrl = tag ? `${RELEASES_URL}/tag/${encodeURIComponent(tag)}` : RELEASES_URL;
+  const releaseUrl = tag
+    ? `${PROJECT_RELEASES_URL}/tag/${encodeURIComponent(tag)}`
+    : PROJECT_RELEASES_URL;
   void shell.openExternal(isAppX ? STORE_UPDATES_URL : releaseUrl);
 };
 

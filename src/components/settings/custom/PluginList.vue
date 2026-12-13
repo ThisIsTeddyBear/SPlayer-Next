@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PLUGIN_DEVELOPMENT_DOCS_URL } from "@shared/constants/project";
 import type { PluginInfo } from "@shared/types/plugin";
 import { usePluginsStore } from "@/stores/plugins";
 import { toast } from "@/composables/useToast";
@@ -145,7 +146,6 @@ const isEmpty = computed(
   () => sourcePlugins.value.length === 0 && controlPlugins.value.length === 0,
 );
 
-const DOCS_URL = "https://splayer-next.imsyy.top/plugins/";
 const SUBMIT_URL = "https://github.com/SPlayer-Dev/plugins/issues/new/choose";
 </script>
 
@@ -215,7 +215,12 @@ const SUBMIT_URL = "https://github.com/SPlayer-Dev/plugins/issues/new/choose";
         {{ t("settings.plugins.publishAction") }}
       </SButton>
       <span class="opacity-40">·</span>
-      <SButton variant="text" type="primary" size="tiny" @click="openExternal(DOCS_URL)">
+      <SButton
+        variant="text"
+        type="primary"
+        size="tiny"
+        @click="openExternal(PLUGIN_DEVELOPMENT_DOCS_URL)"
+      >
         <template #icon><IconLucideBookOpen /></template>
         {{ t("settings.plugins.docs") }}
       </SButton>

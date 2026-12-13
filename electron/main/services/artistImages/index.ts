@@ -8,6 +8,7 @@ import { getArtistCacheDir } from "@main/utils/config";
 import { libraryLog } from "@main/utils/logger";
 import { fetchWithProxy } from "@main/utils/proxy";
 import { toCacheUrl } from "@main/utils/protocol";
+import { PROJECT_REPOSITORY_URL } from "@shared/constants/project";
 
 const INDEX_FILE = "spotify-index.json";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -16,7 +17,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const PREFETCH_CONCURRENCY = 8;
 const SPOTIFY_INTERVAL_MS = 500;
 const REQUEST_ATTEMPTS = 3;
-const USER_AGENT = "SPlayer-Next/1.0 (https://github.com/ThisIsTeddyBear/SPlayer-Next)";
+const USER_AGENT = `SPlayer-Next/1.0 (${PROJECT_REPOSITORY_URL})`;
 const MAX_INDEX_ENTRIES = 5000;
 let cacheGeneration = 0;
 let cacheController = new AbortController();

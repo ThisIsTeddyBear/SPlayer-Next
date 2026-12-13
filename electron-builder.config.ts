@@ -12,7 +12,10 @@ const fileAssociations = [...SUPPORTED_AUDIO_EXTENSIONS].map((extension) => {
   };
 });
 
-const packageVersion = JSON.parse(readFileSync("package.json", "utf8")).version as string;
+const { version: packageVersion, repository } = JSON.parse(
+  readFileSync("package.json", "utf8"),
+) as { version: string; repository: { url: string } };
+const [owner, repo] = new URL(repository.url).pathname.slice(1).split("/");
 const prereleaseChannel = /-(alpha|beta|nightly)(?:\.|$)/.exec(packageVersion)?.[1];
 const inferredUpdateChannel = prereleaseChannel ?? "latest";
 const updateChannel = process.env.UPDATE_CHANNEL ?? inferredUpdateChannel;
@@ -182,8 +185,8 @@ const config: Configuration = {
   },
   publish: {
     provider: "github",
-    owner: "SPlayer-Dev",
-    repo: "SPlayer-Next",
+    owner,
+    repo,
     channel: updateChannel,
   },
 };

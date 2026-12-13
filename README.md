@@ -8,10 +8,10 @@
 
 <p>Successor to <a href="https://github.com/SPlayer-Dev/SPlayer">SPlayer</a>.</p>
 
-[![Stars](https://img.shields.io/github/stars/SPlayer-Dev/SPlayer-Next?style=flat)](https://github.com/SPlayer-Dev/SPlayer-Next/stargazers)
-[![Release](https://img.shields.io/github/v/release/SPlayer-Dev/SPlayer-Next)](https://github.com/SPlayer-Dev/SPlayer-Next/releases)
-[![License](https://img.shields.io/github/license/SPlayer-Dev/SPlayer-Next)](https://github.com/SPlayer-Dev/SPlayer-Next/blob/main/LICENSE)
-[![Issues](https://img.shields.io/github/issues/SPlayer-Dev/SPlayer-Next)](https://github.com/SPlayer-Dev/SPlayer-Next/issues)
+[![Stars](https://img.shields.io/github/stars/ThisIsTeddyBear/SPlayer-Next?style=flat)](https://github.com/ThisIsTeddyBear/SPlayer-Next/stargazers)
+[![Release](https://img.shields.io/github/v/release/ThisIsTeddyBear/SPlayer-Next)](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases)
+[![License](https://img.shields.io/github/license/ThisIsTeddyBear/SPlayer-Next)](LICENSE)
+[![Issues](https://img.shields.io/github/issues/ThisIsTeddyBear/SPlayer-Next)](https://github.com/ThisIsTeddyBear/SPlayer-Next/issues)
 
 </div>
 

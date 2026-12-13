@@ -14,7 +14,7 @@ hero:
       link: /en/guide
     - theme: alt
       text: GitHub
-      link: https://github.com/SPlayer-Dev/SPlayer-Next
+      link: https://github.com/ThisIsTeddyBear/SPlayer-Next
 
 features:
   - icon: 🎵

@@ -20,8 +20,8 @@ Change the channel under **Settings → General → Release channel**. Alpha bui
 
 ## Other sources
 
-- **Previous versions:** Browse all archived builds on [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases).
-- **Development builds:** Download the latest workflow artifact from [GitHub Actions](https://github.com/SPlayer-Dev/SPlayer-Next/actions). A GitHub account is required.
+- **Previous versions:** Browse all archived builds on [GitHub Releases](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases).
+- **Development builds:** Download the latest workflow artifact from [GitHub Actions](https://github.com/ThisIsTeddyBear/SPlayer-Next/actions). A GitHub account is required.
 
 ## Installation notes
 
