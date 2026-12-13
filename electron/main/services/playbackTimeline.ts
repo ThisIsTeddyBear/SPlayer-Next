@@ -1,3 +1,5 @@
+import type { Track } from "@shared/types/player";
+
 interface CueRange {
   startMs: number;
   durationMs: number;
@@ -5,10 +7,11 @@ interface CueRange {
 
 let cueRange: CueRange | null = null;
 let generation = 0;
+let companionAudioPath: string | undefined;
 
 /** 所有播放入口共用分轨时间轴及加载代次。 */
 export const beginPlaybackLoad = (
-  track?: { cueStartMs?: number; cueEndMs?: number } | null,
+  track?: Partial<Pick<Track, "cueStartMs" | "cueEndMs" | "cuePath" | "path" | "source">> | null,
 ): number => {
   const start = track?.cueStartMs;
   const end = track?.cueEndMs;
@@ -21,12 +24,14 @@ export const beginPlaybackLoad = (
     end > start
       ? { startMs: start, durationMs: end - start }
       : null;
+  companionAudioPath = track?.source === "local" && !track.cuePath && !cueRange ? track.path : undefined;
   return ++generation;
 };
 
 export const getPlaybackGeneration = (): number => generation;
 export const isCurrentPlaybackLoad = (value: number): boolean => value === generation;
 export const getCueRange = (): CueRange | null => cueRange;
+export const getCompanionAudioPath = (): string | undefined => companionAudioPath;
 export const clearPlaybackTimeline = (): void => {
   beginPlaybackLoad();
 };

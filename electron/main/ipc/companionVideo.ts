@@ -1,0 +1,15 @@
+import { session } from "electron";
+import { COMPANION_VIDEO_SCHEME } from "@shared/types/companionVideo";
+import { MAIN_PARTITION } from "@main/utils/protocol";
+import {
+  hasCompanionVideo,
+  prepareCompanionVideo,
+  serveCompanionVideo,
+} from "@main/services/companionVideo";
+import { ipcMain } from "./trusted";
+
+export const registerCompanionVideoIpc = (): void => {
+  session.fromPartition(MAIN_PARTITION).protocol.handle(COMPANION_VIDEO_SCHEME, serveCompanionVideo);
+  ipcMain.handle("player:hasCompanionVideo", hasCompanionVideo);
+  ipcMain.handle("player:prepareCompanionVideo", prepareCompanionVideo);
+};

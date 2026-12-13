@@ -3,6 +3,7 @@ import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { usePlaybackTime } from "@/composables/usePlaybackTime";
+import { useCompanionVideo } from "@/composables/useCompanionVideo";
 import { getCurrentTime } from "@/services/playback";
 import type { QualityLevel } from "@/utils/quality";
 import { useFavorite } from "@/composables/useFavorite";
@@ -43,6 +44,13 @@ const {
 
 const { timeDisplay, toggleTimeFormat } = useTimeFormat();
 const { snapToNearestLyric } = useProgressLyric();
+const {
+  available: videoAvailable,
+  matching: videoMatching,
+  video: companionVideo,
+  toggle: toggleCompanionVideo,
+  onError: onCompanionVideoError,
+} = useCompanionVideo();
 
 const lyricRef = ref<InstanceType<typeof Lyrics> | InstanceType<typeof AMLLLyrics>>();
 const lyricMounted = ref(false);
@@ -219,7 +227,7 @@ const toggleLyric = (): void => {
         <PlayerBackground />
         <!-- 全屏封面 -->
         <div v-if="fullscreenCover" class="absolute inset-y-0 left-0 w-[60%]">
-          <PlayerCover fullscreen />
+          <PlayerCover fullscreen :video="companionVideo" @video-error="onCompanionVideoError" />
         </div>
         <!-- 底部频谱 -->
         <BottomSpectrum
@@ -258,6 +266,21 @@ const toggleLyric = (): void => {
             </SButton>
           </div>
           <div class="app-no-drag flex items-center gap-3">
+            <SButton
+              v-if="videoAvailable"
+              type="cover"
+              variant="ghost"
+              circle
+              :size="40"
+              :loading="videoMatching"
+              :aria-pressed="!!companionVideo"
+              :title="t('player.companionVideo.toggle')"
+              :aria-label="t('player.companionVideo.toggle')"
+              :class="companionVideo ? 'opacity-100' : 'opacity-60'"
+              @click="toggleCompanionVideo"
+            >
+              <template #icon><IconLucideVideo /></template>
+            </SButton>
             <SButton type="cover" variant="ghost" circle :size="40" @click="toggleFullscreen">
               <template #icon>
                 <IconLucideMinimize v-if="isFullscreen" />
@@ -281,7 +304,7 @@ const toggleLyric = (): void => {
             <div class="relative w-[clamp(200px,85%,50vh)] -translate-y-[11vh]">
               <Transition name="scale-switch" mode="out-in">
                 <div :key="displayTrack?.id">
-                  <PlayerCover />
+                  <PlayerCover :video="companionVideo" @video-error="onCompanionVideoError" />
                   <div class="absolute top-full left-0 w-full pt-6">
                     <PlayerData align="left" />
                   </div>

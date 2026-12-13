@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { net, protocol, session } from "electron";
+import { COMPANION_VIDEO_SCHEME } from "@shared/types/companionVideo";
 import { getAppCacheDir } from "./config";
 
 /** cache:// 协议方案名 */
@@ -35,6 +36,10 @@ export const registerCacheScheme = (): void => {
         bypassCSP: false,
         stream: true,
       },
+    },
+    {
+      scheme: COMPANION_VIDEO_SCHEME,
+      privileges: { standard: true, secure: true, stream: true },
     },
   ]);
 };

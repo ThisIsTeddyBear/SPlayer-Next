@@ -1,5 +1,6 @@
 import { registerSystemIpc } from "./system";
 import { registerPlayerIpc } from "./player";
+import { registerCompanionVideoIpc } from "./companionVideo";
 import { registerConfigIpc } from "./config";
 import { registerLibraryIpc } from "./library";
 import { registerNowPlayingIpc } from "./nowPlaying";
@@ -25,6 +26,7 @@ import { registerLyricsIpc } from "./lyrics";
 export const registerIpcHandlers = (): void => {
   registerSystemIpc();
   registerPlayerIpc();
+  registerCompanionVideoIpc();
   registerConfigIpc();
   registerLibraryIpc();
   registerRomanizationIpc();

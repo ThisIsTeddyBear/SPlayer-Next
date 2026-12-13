@@ -1,0 +1,188 @@
+import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
+import { open, readdir, stat } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import {
+  COMPANION_VIDEO_SCHEME,
+  type CompanionVideo,
+  type CompanionVideoSegment,
+} from "@shared/types/companionVideo";
+import { playerLog } from "@main/utils/logger";
+import { getEngine } from "./engine";
+import {
+  getCompanionAudioPath,
+  getPlaybackGeneration,
+  isCurrentPlaybackLoad,
+} from "./playbackTimeline";
+
+interface PreparedVideo {
+  generation: number;
+  path: string;
+  contentType: string;
+  audioVersion: string;
+  videoVersion: string;
+  video: CompanionVideo;
+}
+
+let prepared: PreparedVideo | undefined;
+let pending: { generation: number; promise: Promise<CompanionVideo | null> } | undefined;
+
+const fileVersion = ({ dev, ino, size, mtimeMs }: Stats): string => `${dev}:${ino}:${size}:${mtimeMs}`;
+
+const videoTypes = {
+  ".mp4": "video/mp4",
+  ".mkv": "video/matroska",
+  ".webm": "video/webm",
+};
+
+const findVideo = async (
+  audioPath: string,
+): Promise<{ path: string; contentType: string } | undefined> => {
+  if (!path.isAbsolute(audioPath)) return;
+  const { dir, name } = path.parse(audioPath);
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const [extension, contentType] of Object.entries(videoTypes)) {
+    const video = entries.find((entry) => {
+      if (!entry.isFile()) return false;
+      const parsed = path.parse(entry.name);
+      const sameName =
+        process.platform === "win32"
+          ? parsed.name.toLowerCase() === name.toLowerCase()
+          : parsed.name === name;
+      return sameName && parsed.ext.toLowerCase() === extension;
+    });
+    if (video) return { path: path.join(dir, video.name), contentType };
+  }
+};
+
+export const hasCompanionVideo = async (): Promise<boolean> => {
+  const audioPath = getCompanionAudioPath();
+  const generation = getPlaybackGeneration();
+  try {
+    return !!audioPath && !!(await findVideo(audioPath)) && isCurrentPlaybackLoad(generation);
+  } catch {
+    return false;
+  }
+};
+
+const matchVideo = async (audioPath: string, generation: number): Promise<CompanionVideo | null> => {
+  const file = await findVideo(audioPath);
+  if (!file || !isCurrentPlaybackLoad(generation)) return null;
+  const { path: videoPath, contentType } = file;
+
+  const [audioFile, videoFile] = await Promise.all([stat(audioPath), stat(videoPath)]);
+  if (!audioFile.isFile() || !videoFile.isFile() || !isCurrentPlaybackLoad(generation)) return null;
+  const audioVersion = fileVersion(audioFile);
+  const videoVersion = fileVersion(videoFile);
+  if (
+    prepared?.generation === generation &&
+    prepared.path === videoPath &&
+    prepared.audioVersion === audioVersion &&
+    prepared.videoVersion === videoVersion
+  ) {
+    return prepared.video;
+  }
+
+  const engine = getEngine();
+  // 跳过原生构建的开发模式可能仍在使用旧的二进制模块。
+  if (!("matchCompanionVideo" in engine) || typeof engine.matchCompanionVideo !== "function") {
+    return null;
+  }
+  const segments: CompanionVideoSegment[] = await engine.matchCompanionVideo(audioPath, videoPath);
+  if (!segments.length || !isCurrentPlaybackLoad(generation)) return null;
+  const [currentAudio, currentVideo] = await Promise.all([stat(audioPath), stat(videoPath)]);
+  if (
+    !isCurrentPlaybackLoad(generation) ||
+    fileVersion(currentAudio) !== audioVersion ||
+    fileVersion(currentVideo) !== videoVersion
+  ) {
+    return null;
+  }
+
+  const url = `${COMPANION_VIDEO_SCHEME}://media/${randomUUID()}`;
+  const video = { url, segments };
+  prepared = { generation, path: videoPath, contentType, audioVersion, videoVersion, video };
+  return video;
+};
+
+export const prepareCompanionVideo = async (): Promise<CompanionVideo | null> => {
+  const audioPath = getCompanionAudioPath();
+  const generation = getPlaybackGeneration();
+  if (!audioPath) return null;
+
+  while (pending) {
+    if (pending.generation === generation) return pending.promise;
+    await pending.promise;
+    if (!isCurrentPlaybackLoad(generation)) return null;
+  }
+
+  const promise = matchVideo(audioPath, generation)
+    .catch((error) => {
+      playerLog.warn("Companion video matching failed", error);
+      return null;
+    })
+    .finally(() => {
+      pending = undefined;
+    });
+  pending = { generation, promise };
+  return promise;
+};
+
+const readRange = (header: string | null, size: number): [number, number] | null => {
+  if (!header) return [0, size - 1];
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+  if (!match || (!match[1] && !match[2])) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return start <= end ? [start, end] : null;
+};
+
+/** 仅为当前已匹配的视频签发范围读取能力，渲染进程不能指定本地文件路径。 */
+export const serveCompanionVideo = async (request: Request): Promise<Response> => {
+  const current = prepared;
+  if (!current || current.video.url !== request.url || !isCurrentPlaybackLoad(current.generation)) {
+    return new Response(null, { status: 404 });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response(null, { status: 405 });
+  }
+
+  const file = await open(current.path, "r").catch(() => null);
+  if (!file) return new Response(null, { status: 404 });
+  const info = await file.stat().catch(() => null);
+  if (
+    !info?.isFile() ||
+    !info.size ||
+    !isCurrentPlaybackLoad(current.generation) ||
+    fileVersion(info) !== current.videoVersion
+  ) {
+    await file.close();
+    return new Response(null, { status: 404 });
+  }
+
+  const { size } = info;
+  const rangeHeader = request.headers.get("range");
+  const range = readRange(rangeHeader, size);
+  if (!range) {
+    await file.close();
+    return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+  }
+  const [start, end] = range;
+  const headers = new Headers({
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Content-Length": String(end - start + 1),
+    "Content-Type": current.contentType,
+  });
+  if (rangeHeader) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+  const status = rangeHeader ? 206 : 200;
+  if (request.method === "HEAD") {
+    await file.close();
+    return new Response(null, { status, headers });
+  }
+
+  const stream = file.createReadStream({ start, end, signal: request.signal });
+  const body = Readable.toWeb(stream) as ReadableStream<Uint8Array<ArrayBuffer>>;
+  return new Response(body, { status, headers });
+};

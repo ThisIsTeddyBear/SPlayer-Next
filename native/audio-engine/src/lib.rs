@@ -3,6 +3,7 @@
 
 mod audio_output;
 mod bindings;
+mod companion_video;
 mod decoder;
 mod device_watcher;
 mod equalizer;

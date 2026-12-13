@@ -1,8 +1,13 @@
 <script setup lang="ts">
+import type { CompanionVideo } from "@shared/types/companionVideo";
+import PlayerCompanionVideo from "./PlayerCompanionVideo.vue";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 
-withDefaults(defineProps<{ fullscreen?: boolean }>(), { fullscreen: false });
+withDefaults(defineProps<{ fullscreen?: boolean; video?: CompanionVideo | null }>(), {
+  fullscreen: false,
+});
+defineEmits<{ videoError: [] }>();
 
 const media = useMediaStore();
 const status = useStatusStore();
@@ -32,9 +37,10 @@ watchEffect(async () => {
 
 <template>
   <div
+    class="relative"
     :class="
       fullscreen
-        ? 'player-cover-fullscreen w-full h-full aspect-auto rounded-none bg-transparent overflow-hidden shrink-0'
+        ? 'w-full h-full aspect-auto rounded-none bg-transparent overflow-hidden shrink-0'
         : [
             'w-full aspect-square rounded-[8px] overflow-hidden shrink-0',
             'shadow-[0_0_20px_10px_rgba(0,0,0,0.1)]',
@@ -43,7 +49,8 @@ watchEffect(async () => {
           ]
     "
   >
-    <SImg :src="coverSrc" class="size-full" />
+    <SImg :src="coverSrc" class="size-full" :class="fullscreen && 'player-cover-fullscreen'" />
+    <PlayerCompanionVideo v-if="video" :key="video.url" :video="video" @error="$emit('videoError')" />
   </div>
 </template>
 

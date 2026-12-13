@@ -1,3 +1,4 @@
+import type { CompanionVideo } from "./companionVideo";
 import type { LyricFormat } from "./lyrics";
 import type { Platform } from "./platform";
 
@@ -199,6 +200,8 @@ export interface PlayerApi {
   setFadeDuration: (ms: number) => Promise<IpcResponse>;
   getFadeDuration: () => Promise<IpcResponse<number>>;
   getCoverRaw: () => Promise<IpcResponse<string | null>>;
+  hasCompanionVideo: () => Promise<boolean>;
+  prepareCompanionVideo: () => Promise<CompanionVideo | null>;
   readLyricFile: (filePath: string) => Promise<IpcResponse<string>>;
   reinit: () => Promise<IpcResponse>;
   setNormalizationEnabled: (enabled: boolean) => Promise<IpcResponse>;

@@ -521,6 +521,11 @@
     },
     "lyricCredit": "Lyrics by",
     "noLyrics": "No lyrics available",
+    "companionVideo": {
+      "toggle": "Companion video",
+      "noMatch": "No matching video sections were found.",
+      "playFailed": "Could not play this companion video."
+    },
     "bitPerfectActive": "Bit-perfect active",
     "copyLyric": {
       "title": "Copy Lyrics",
