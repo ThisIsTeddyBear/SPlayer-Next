@@ -39,7 +39,7 @@ const videoTypes = {
 const findVideo = async (
   audioPath: string,
 ): Promise<{ path: string; contentType: string } | undefined> => {
-  if (!path.isAbsolute(audioPath)) return;
+  if (!path.isAbsolute(audioPath)) return undefined;
   const { dir, name } = path.parse(audioPath);
   const entries = await readdir(dir, { withFileTypes: true });
   for (const [extension, contentType] of Object.entries(videoTypes)) {
@@ -54,6 +54,7 @@ const findVideo = async (
     });
     if (video) return { path: path.join(dir, video.name), contentType };
   }
+  return undefined;
 };
 
 export const hasCompanionVideo = async (): Promise<boolean> => {
