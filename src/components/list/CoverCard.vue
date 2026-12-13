@@ -15,7 +15,7 @@ export interface CoverCardProps {
 
 const props = withDefaults(defineProps<CoverCardProps>(), {
   type: "default",
-  rounded: "rounded-xl",
+  rounded: "rounded-md",
 });
 
 defineEmits<{ click: [] }>();

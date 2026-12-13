@@ -36,7 +36,7 @@ watchEffect(async () => {
       fullscreen
         ? 'player-cover-fullscreen w-full h-full aspect-auto rounded-none bg-transparent overflow-hidden shrink-0'
         : [
-            'w-full aspect-square rounded-[32px] overflow-hidden shrink-0',
+            'w-full aspect-square rounded-[8px] overflow-hidden shrink-0',
             'shadow-[0_0_20px_10px_rgba(0,0,0,0.1)]',
             'transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]',
             isPlaying ? 'scale-100' : 'scale-90',

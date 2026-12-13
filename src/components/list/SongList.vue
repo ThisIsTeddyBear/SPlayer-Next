@@ -275,7 +275,7 @@ defineExpose({
       <template #header>
         <div v-if="contextTrack">
           <div class="flex items-center gap-1.5 px-1 py-1">
-            <SImg :src="contextTrack.cover" class="size-9 rounded-md shrink-0" />
+            <SImg :src="contextTrack.cover" class="size-9 rounded shrink-0" />
             <div class="flex-1 min-w-0">
               <div class="text-xs font-medium truncate">
                 {{ contextTrack.title }}
@@ -555,7 +555,7 @@ defineExpose({
                 </template>
               </div>
               <div class="flex-1 min-w-0 flex items-center gap-3">
-                <SImg :src="item.cover" class="size-12 rounded-lg shrink-0" />
+                <SImg :src="item.cover" class="size-12 rounded shrink-0" />
                 <div class="flex-1 min-w-0">
                   <div class="flex items-baseline gap-1.5 min-w-0">
                     <span

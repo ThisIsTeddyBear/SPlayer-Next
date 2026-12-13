@@ -262,8 +262,8 @@ onBeforeUnmount(() => {
         <SImg
           :src="collection.cover"
           :alt="collection.title"
-          class="rounded-xl shrink-0 transition-[width,height] duration-300"
-          :class="collapsed ? 'size-20' : 'size-40'"
+          class="shrink-0 transition-[width,height] duration-300"
+          :class="collapsed ? 'size-20 rounded-md' : 'size-40 rounded-lg'"
         />
         <!-- 信息 -->
         <div class="flex-1 flex flex-col min-w-0">

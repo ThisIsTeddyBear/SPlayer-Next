@@ -26,7 +26,7 @@ const { t } = useI18n();
     :title="title"
     @click="$emit('select')"
   >
-    <span class="music-card-art">
+    <span class="music-card-art rounded-md">
       <SImg :src="cover" alt="" class="aspect-square w-full" />
       <span class="music-card-action" aria-hidden="true">
         <IconLucideChevronRight v-if="action === 'details'" class="size-5" />
@@ -82,7 +82,6 @@ const { t } = useI18n();
   display: block;
   width: 100%;
   overflow: hidden;
-  border-radius: 12px;
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
   transition: box-shadow 180ms ease;
 }

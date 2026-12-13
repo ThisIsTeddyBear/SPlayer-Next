@@ -3,8 +3,8 @@ defineOptions({ name: "Home" });
 
 import type { Track } from "@shared/types/player";
 import type { RecognitionCandidate } from "@shared/types/recognition";
+import HomeAlbumSpotlight from "@/components/home/HomeAlbumSpotlight.vue";
 import HomeFeatured from "@/components/home/HomeFeatured.vue";
-import HomeRecentTracks from "@/components/home/HomeRecentTracks.vue";
 import HomeMusicCard from "@/components/home/HomeMusicCard.vue";
 import { useHomeHeader } from "@/composables/home/useHomeHeader";
 import { useDailyRecommend } from "@/composables/home/useDailyRecommend";
@@ -41,8 +41,7 @@ const {
   load: loadContinue,
 } = useContinueListening();
 const { entries: recognitionEntries } = useRecentRecognitions();
-const recentTracks = computed(() => history.tracks.slice(0, 6));
-const activityReady = ref(false);
+let activityReady = false;
 let active = false;
 let refreshing = false;
 let refreshQueued = false;
@@ -57,7 +56,7 @@ const refreshActivity = async (): Promise<void> => {
   refreshing = true;
   try {
     await Promise.all([loadHeader(), loadContinue()]);
-    activityReady.value = true;
+    activityReady = true;
   } finally {
     refreshing = false;
     if (refreshQueued) {
@@ -84,7 +83,7 @@ onBeforeUnmount(() => {
 watch(
   () => history.entries,
   () => {
-    if (activityReady.value) void refreshActivity();
+    if (activityReady) void refreshActivity();
   },
 );
 useEventListener(document, "visibilitychange", () => {
@@ -152,8 +151,9 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
         </RouterLink>
       </header>
 
-      <div class="home-feature-grid">
+      <div class="home-feature-row">
         <HomeFeatured
+          class="home-mix"
           :hero="hero"
           :loading="heroLoading"
           :load-failed="heroFailed"
@@ -162,13 +162,7 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
           @refresh="loadHero"
           @lucky="playLucky"
         />
-        <HomeRecentTracks
-          :tracks="recentTracks"
-          :loading="!activityReady"
-          :current-track="media.track"
-          :playing="status.isPlaying"
-          @select="playTrack"
-        />
+        <HomeAlbumSpotlight class="home-spotlight" />
       </div>
 
       <section
@@ -201,7 +195,7 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
         <div v-if="continueLoading && !continueItems.length" class="home-music-grid" role="status">
           <span class="sr-only">{{ t("common.loading") }}</span>
           <div v-for="index in 6" :key="index" aria-hidden="true">
-            <div class="aspect-square rounded-xl bg-on-surface/6" />
+            <div class="aspect-square rounded-md bg-on-surface/6" />
             <div class="mt-3 h-4 w-4/5 rounded bg-on-surface/6" />
             <div class="mt-2 h-3 w-3/5 rounded bg-on-surface/6" />
           </div>
@@ -281,7 +275,6 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
 <style scoped>
 .home-shell {
   --home-panel: color-mix(in srgb, #ffffff 86%, rgb(var(--s-surface-panel)));
-  --home-tile: color-mix(in srgb, var(--home-panel) 88%, transparent);
   container-type: inline-size;
 }
 
@@ -304,11 +297,10 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
   text-wrap: balance;
 }
 
-.home-feature-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.home-feature-row {
+  display: flex;
+  flex-direction: column;
   gap: 24px;
-  align-items: center;
 }
 
 .home-section {
@@ -387,8 +379,16 @@ const openRecognition = (candidate?: RecognitionCandidate): void => {
 }
 
 @container (min-width: 1040px) {
-  .home-feature-grid {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  .home-feature-row {
+    flex-direction: row;
+  }
+
+  .home-mix {
+    flex: 5;
+  }
+
+  .home-spotlight {
+    flex: 4;
   }
 }
 

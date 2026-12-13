@@ -57,7 +57,7 @@ const isArtistLinkable = (artist: Artist): boolean => {
   <div class="flex items-center min-w-0" :class="compact ? 'gap-2' : 'gap-3'">
     <!-- 封面 -->
     <div
-      class="relative shrink-0 rounded-lg overflow-hidden cursor-pointer group"
+      class="relative shrink-0 rounded overflow-hidden cursor-pointer group"
       :class="compact ? 'size-10 shadow-sm' : 'size-14'"
       @click="isPlayerExpanded = true"
     >

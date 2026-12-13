@@ -380,11 +380,11 @@
     "pauseTrack": "Pause {title}",
     "nowPlaying": "Now playing",
     "currentTrack": "Current track",
-    "recent": {
-      "title": "Jump back in",
-      "viewHistory": "View history",
-      "emptyTitle": "Your next favorite starts here",
-      "emptyDescription": "Play a song and come back to it here whenever you like."
+    "spotlight": {
+      "title": "Album Spotlight",
+      "trackCount": "1 track | {count} tracks",
+      "play": "Play Album",
+      "playFailed": "Could not play this album."
     },
     "recognition": {
       "title": "Recently identified",
