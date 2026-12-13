@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import type { CompanionVideo } from "@shared/types/companionVideo";
-import PlayerCompanionVideo from "./PlayerCompanionVideo.vue";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 
-withDefaults(defineProps<{ fullscreen?: boolean; video?: CompanionVideo | null }>(), {
-  fullscreen: false,
-});
-defineEmits<{ videoError: [] }>();
+const props = withDefaults(
+  defineProps<{ fullscreen?: boolean; animate?: boolean; loadOriginal?: boolean }>(),
+  {
+    fullscreen: false,
+    animate: true,
+    loadOriginal: true,
+  },
+);
 
 const media = useMediaStore();
 const status = useStatusStore();
@@ -19,15 +21,16 @@ const displayTrack = computed(() => media.track ?? status.currentTrack);
 /** 高清封面缓存 */
 const hdCache = shallowRef<{ id: string; data: string } | null>(null);
 
-const coverSrc = computed(() =>
-  hdCache.value && hdCache.value.id === displayTrack.value?.id
+const coverSrc = computed(() => {
+  if (!props.loadOriginal) return displayTrack.value?.cover;
+  return hdCache.value && hdCache.value.id === displayTrack.value?.id
     ? hdCache.value.data
-    : displayTrack.value?.coverOriginal || displayTrack.value?.cover,
-);
+    : displayTrack.value?.coverOriginal || displayTrack.value?.cover;
+});
 
 watchEffect(async () => {
   const id = displayTrack.value?.id;
-  if (!status.isPlayerExpanded || status.trackLoading || !id) return;
+  if (!props.loadOriginal || !status.isPlayerExpanded || status.trackLoading || !id) return;
   if (displayTrack.value?.source !== "local" || hdCache.value?.id === id) return;
   const r = await window.api.player.getCoverRaw();
   if (displayTrack.value?.id !== id || !r.success || !r.data) return;
@@ -44,13 +47,17 @@ watchEffect(async () => {
         : [
             'w-full aspect-square rounded-[8px] overflow-hidden shrink-0',
             'shadow-[0_0_20px_10px_rgba(0,0,0,0.1)]',
-            'transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]',
-            isPlaying ? 'scale-100' : 'scale-90',
+            animate && 'transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]',
+            animate && (isPlaying ? 'scale-100' : 'scale-90'),
           ]
     "
   >
-    <SImg :src="coverSrc" class="size-full" :class="fullscreen && 'player-cover-fullscreen'" />
-    <PlayerCompanionVideo v-if="video" :key="video.url" :video="video" @error="$emit('videoError')" />
+    <SImg
+      :src="coverSrc"
+      :fallback="animate ? undefined : displayTrack?.cover"
+      class="size-full"
+      :class="fullscreen && 'player-cover-fullscreen'"
+    />
   </div>
 </template>
 

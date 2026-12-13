@@ -45,6 +45,7 @@ const emit = defineEmits<{
 
 const slots = defineSlots<{
   popover?(props: { value: number }): unknown;
+  "track-overlay"?(): unknown;
 }>();
 
 interface PopoverShiftOptions {
@@ -331,6 +332,14 @@ watch(
               }
         "
       />
+      <div
+        v-if="slots['track-overlay']"
+        class="pointer-events-none absolute inset-x-0 overflow-hidden rounded-full"
+        :style="{ height: `${trackHeight}px` }"
+        aria-hidden="true"
+      >
+        <slot name="track-overlay" />
+      </div>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[

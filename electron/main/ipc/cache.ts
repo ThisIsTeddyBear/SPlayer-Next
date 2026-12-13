@@ -17,6 +17,7 @@ import { clearLyricCache } from "@main/database/lyricCache";
 import { clearLyricTtmlCache } from "@main/database/lyricTtmlCache";
 import { clearLyricMatchCache } from "@main/database/lyricMatchCache";
 import { clearLyricRomanizationCache } from "@main/database/lyricRomanizationCache";
+import { clearCompanionVideoCache } from "@main/database/companionVideoCache";
 import * as songCache from "@main/services/songCache";
 import type { TrackSource } from "@shared/types/player";
 import { systemLog } from "@main/utils/logger";
@@ -31,7 +32,8 @@ export type CacheCategory =
   | "lyric"
   | "lyricTTML"
   | "lyricMatch"
-  | "lyricRomanization";
+  | "lyricRomanization"
+  | "companionVideoSync";
 
 /** 缓存介质 */
 export type CacheKind = "file" | "db";
@@ -171,6 +173,12 @@ const categoryHandlers: Record<
     path: () => "lyric_romanization_cache",
     size: () => tableSize("lyric_romanization_cache", ["lyric_text", "romanization"]),
     clear: clearLyricRomanizationCache,
+  },
+  companionVideoSync: {
+    kind: "db",
+    path: () => "companion_video_cache",
+    size: () => tableSize("companion_video_cache", ["pair_key", "file_versions", "segments"]),
+    clear: clearCompanionVideoCache,
   },
 };
 

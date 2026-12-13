@@ -523,7 +523,8 @@
     "noLyrics": "No lyrics available",
     "companionVideo": {
       "toggle": "Companion video",
-      "noMatch": "No matching video sections were found.",
+      "timeline": "Highlighted sections have synced video.",
+      "noMatch": "No matching video sections of at least {seconds} seconds were found.",
       "playFailed": "Could not play this companion video."
     },
     "bitPerfectActive": "Bit-perfect active",
@@ -2129,7 +2130,8 @@
       "lyric": "Lyric Content Cache",
       "lyricTTML": "TTML Lyric Cache",
       "lyricMatch": "Lyric Match Cache",
-      "lyricRomanization": "Romanized Lyric Cache"
+      "lyricRomanization": "Romanized Lyric Cache",
+      "companionVideoSync": "Video Sync Cache"
     },
     "enableSongCache": {
       "label": "Song Cache",

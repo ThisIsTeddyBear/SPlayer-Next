@@ -15,6 +15,8 @@ import { useProgressLyric } from "@/composables/useProgressLyric";
 import Lyrics from "@/components/player/Lyrics/index.vue";
 import AMLLLyrics from "@/components/player/Lyrics/AMLLLyrics.vue";
 import PlaylistPickerDialog from "@/components/modals/PlaylistPickerDialog.vue";
+import PlayerVideoStage from "./PlayerVideoStage.vue";
+import PlayerVideoLyrics from "./PlayerVideoLyrics.vue";
 import { useWindowControls } from "@/composables/useWindowControls";
 import * as player from "@/core/player";
 import { openExternal } from "@/utils/url";
@@ -53,25 +55,43 @@ const {
 } = useCompanionVideo();
 
 const lyricRef = ref<InstanceType<typeof Lyrics> | InstanceType<typeof AMLLLyrics>>();
+const videoLyricRef = ref<InstanceType<typeof PlayerVideoLyrics>>();
 const lyricMounted = ref(false);
 const initialLyricTimeMs = ref(0);
+const visibility = useDocumentVisibility();
 
 /** 加载中的歌曲使用队列当前项兜底，避免全屏播放器出现空白。 */
 const displayTrack = computed(() => media.track ?? status.currentTrack);
 const hasLyric = computed(() => media.parsedLyric.length > 0 || media.lyricLoading);
 const hasTrack = computed(() => !!displayTrack.value);
 const useAmlLyrics = computed(() => settings.lyric.engine === "amll");
+const videoArtists = computed(() =>
+  displayTrack.value?.artists.map((artist) => artist.name).join(" / "),
+);
+const videoRanges = computed(() => {
+  const total = duration.value;
+  if (!companionVideo.value || total <= 0) return [];
+  return companionVideo.value.segments.flatMap(({ audioStartMs, audioEndMs }) => {
+    const start = Math.max(0, audioStartMs);
+    const end = Math.min(total, audioEndMs);
+    if (end <= start) return [];
+    return [{ left: `${(start / total) * 100}%`, width: `${((end - start) / total) * 100}%` }];
+  });
+});
 
 /** 精确播放时间（毫秒） */
 const { start: startTick, stop: stopTick } = usePlaybackTime((currentMs) => {
   if (!status.trackLoading && !media.lyricLoading) {
-    lyricRef.value?.setCurrentTime(currentMs + status.lyricOffsetMs, player.isSeeking());
+    const lyricMs = currentMs + status.lyricOffsetMs;
+    lyricRef.value?.setCurrentTime(lyricMs, player.isSeeking());
+    videoLyricRef.value?.setCurrentTime(lyricMs);
   }
 });
 
 /** 展开后 */
 const onAfterEnter = () => {
   nextTick(() => {
+    if (!isPlayerExpanded.value || visibility.value !== "visible") return;
     lyricRef.value?.resume();
     startTick();
   });
@@ -94,6 +114,20 @@ const onAfterLeave = () => {
   lyricMounted.value = false;
 };
 
+watch(visibility, (state) => {
+  if (state === "visible" && isPlayerExpanded.value) {
+    lyricRef.value?.resume();
+    startTick();
+  } else {
+    lyricRef.value?.freeze();
+    stopTick();
+  }
+});
+
+watch(companionVideo, (video) => {
+  if (!video) initialLyricTimeMs.value = getCurrentTime() + status.lyricOffsetMs;
+});
+
 // 重新挂载时，刷新初始时间
 watch(hasLyric, (value) => {
   if (value && lyricMounted.value) {
@@ -114,7 +148,9 @@ watch(
     initialLyricTimeMs.value = getCurrentTime() + status.lyricOffsetMs;
     nextTick(() => {
       lyricRef.value?.setCurrentTime(getCurrentTime() + status.lyricOffsetMs);
-      if (isPlaying.value) lyricRef.value?.resume();
+      if (isPlaying.value && isPlayerExpanded.value && visibility.value === "visible") {
+        lyricRef.value?.resume();
+      }
     });
   },
 );
@@ -178,7 +214,7 @@ const collapse = (): void => {
 };
 
 const onSeekDragEnd = (value: number): void => {
-  player.seek(snapToNearestLyric(value));
+  player.seek(companionVideo.value ? value : snapToNearestLyric(value));
 };
 
 const {
@@ -188,9 +224,11 @@ const {
   openPicker,
 } = usePlaylistPicker();
 
-const lyricToggleDisabled = computed(() => !hasLyric.value || fullscreenCover.value);
+const lyricToggleDisabled = computed(
+  () => !hasLyric.value || (fullscreenCover.value && !companionVideo.value),
+);
 const lyricToggleActive = computed(
-  () => showLyric.value && hasLyric.value && !status.fullQueueOpen && !fullscreenCover.value,
+  () => showLyric.value && !lyricToggleDisabled.value && !status.fullQueueOpen,
 );
 
 const toggleLyric = (): void => {
@@ -218,37 +256,51 @@ const toggleLyric = (): void => {
       <div
         v-show="isPlayerExpanded"
         class="fixed inset-0 z-200 overflow-hidden text-cover"
-        :class="immersive ? 'cursor-none [&_*]:!cursor-none' : ''"
+        :class="[
+          companionVideo ? 'video-mode' : '',
+          immersive && !companionVideo ? 'cursor-none [&_*]:!cursor-none' : '',
+        ]"
         style="--lp-color: rgb(var(--s-cover))"
         @mouseenter="onPlayerMouseEnter"
         @mouseleave="onPlayerMouseLeave"
+        @mousemove="onMainMove"
       >
         <!-- 背景 -->
-        <PlayerBackground />
+        <PlayerVideoStage
+          v-if="companionVideo"
+          :key="companionVideo.url"
+          :video="companionVideo"
+          @error="onCompanionVideoError"
+        />
+        <PlayerBackground v-else />
         <!-- 全屏封面 -->
-        <div v-if="fullscreenCover" class="absolute inset-y-0 left-0 w-[60%]">
-          <PlayerCover fullscreen :video="companionVideo" @video-error="onCompanionVideoError" />
+        <div v-if="!companionVideo && fullscreenCover" class="absolute inset-y-0 left-0 w-[60%]">
+          <PlayerCover fullscreen />
         </div>
         <!-- 底部频谱 -->
         <BottomSpectrum
-          v-if="isPlayerExpanded && settings.player.enableSpectrum"
+          v-if="!companionVideo && isPlayerExpanded && settings.player.enableSpectrum"
           :show="isPlaying && immersive"
         />
         <!-- 顶/底栏渐变遮罩（全屏封面模式） -->
         <div
-          v-if="fullscreenCover"
+          v-if="fullscreenCover || companionVideo"
           class="cover-mask-top absolute top-0 inset-x-0 h-20 z-5 pointer-events-none transition-opacity duration-400"
           :class="immersive ? 'opacity-0' : 'opacity-100'"
         />
         <div
-          v-if="fullscreenCover"
+          v-if="fullscreenCover && !companionVideo"
           class="cover-mask-bottom absolute bottom-0 inset-x-0 h-48 z-5 pointer-events-none transition-opacity duration-400"
           :class="immersive ? 'opacity-0' : 'opacity-100'"
         />
         <!-- 顶栏 -->
         <div
           class="absolute top-0 inset-x-0 h-14 z-10 app-drag-region transition-opacity duration-400 flex items-center justify-between px-3"
-          :class="immersive ? 'opacity-0 pointer-events-none' : 'opacity-100'"
+          :class="
+            immersive
+              ? 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto'
+              : 'opacity-100'
+          "
           @mouseenter="onBarEnter"
           @mouseleave="onBarLeave"
         >
@@ -291,10 +343,10 @@ const toggleLyric = (): void => {
           </div>
         </div>
         <!-- 主区域 -->
-        <div class="absolute top-14 inset-x-0 bottom-20" @mousemove="onMainMove">
+        <div class="player-main-area absolute top-14 inset-x-0 bottom-20">
           <!-- 左侧 -->
           <div
-            v-if="!fullscreenCover"
+            v-if="!companionVideo && !fullscreenCover"
             class="absolute inset-y-0 left-0 flex items-center justify-center px-12 transition-transform duration-600 ease-[cubic-bezier(0.4,0,0.2,1)]"
             :style="{
               width: coverWidth,
@@ -304,7 +356,7 @@ const toggleLyric = (): void => {
             <div class="relative w-[clamp(200px,85%,50vh)] -translate-y-[11vh]">
               <Transition name="scale-switch" mode="out-in">
                 <div :key="displayTrack?.id">
-                  <PlayerCover :video="companionVideo" @video-error="onCompanionVideoError" />
+                  <PlayerCover />
                   <div class="absolute top-full left-0 w-full pt-6">
                     <PlayerData align="left" />
                   </div>
@@ -314,6 +366,7 @@ const toggleLyric = (): void => {
           </div>
           <!-- 右侧 -->
           <div
+            v-if="!companionVideo"
             class="group absolute inset-y-0 right-0 pr-20 flex flex-col transition-opacity duration-600 ease-[cubic-bezier(0.4,0,0.2,1)]"
             :class="
               coverCentered || status.fullQueueOpen
@@ -424,7 +477,13 @@ const toggleLyric = (): void => {
           <div
             class="absolute inset-y-0 right-0 pl-4 py-6 flex items-center"
             :class="status.fullQueueOpen ? '' : 'pointer-events-none'"
-            :style="{ width: fullscreenCover ? '50%' : `calc(100% - ${coverWidth})` }"
+            :style="{
+              width: companionVideo
+                ? 'min(90%, 420px)'
+                : fullscreenCover
+                  ? '50%'
+                  : `calc(100% - ${coverWidth})`,
+            }"
           >
             <Transition
               enter-active-class="transition-opacity duration-600 ease-[cubic-bezier(0.4,0,0.2,1)]"
@@ -432,23 +491,46 @@ const toggleLyric = (): void => {
               leave-active-class="transition-opacity duration-600 ease-[cubic-bezier(0.4,0,0.2,1)]"
               leave-to-class="opacity-0"
             >
-              <div v-if="status.fullQueueOpen" class="w-full h-full">
+              <div
+                v-if="status.fullQueueOpen"
+                class="w-full h-full"
+                :class="companionVideo ? 'rounded-xl bg-[#12141a]/95 p-4' : ''"
+              >
                 <QueuePanel @close="status.fullQueueOpen = false" />
               </div>
             </Transition>
           </div>
         </div>
+        <PlayerVideoLyrics
+          v-if="companionVideo && showLyric && hasLyric && !status.fullQueueOpen"
+          ref="videoLyricRef"
+          class="video-lyrics"
+        />
         <!-- 底栏 -->
         <div
           class="absolute bottom-0 inset-x-0 h-20 z-10 flex items-center gap-4 px-4 transition-opacity duration-400"
-          :class="immersive ? 'opacity-0 pointer-events-none' : 'opacity-100'"
+          :class="
+            companionVideo
+              ? { 'video-transport': true, 'video-transport-idle': immersive }
+              : immersive
+                ? 'opacity-0 pointer-events-none'
+                : 'opacity-100'
+          "
           @mouseenter="onBarEnter"
           @mouseleave="onBarLeave"
         >
-          <div class="flex-1 min-w-0 flex items-center justify-start gap-2">
+          <div class="transport-left flex-1 min-w-0 flex items-center justify-start gap-2">
             <SButton type="cover" variant="ghost" size="large" circle @click="collapse">
               <template #icon><IconLucideChevronDown /></template>
             </SButton>
+            <div v-if="companionVideo && displayTrack" class="video-track-summary min-w-0">
+              <div class="truncate text-sm font-semibold" :title="displayTrack.title">
+                {{ displayTrack.title }}
+              </div>
+              <div v-if="videoArtists" class="truncate text-xs text-cover/65" :title="videoArtists">
+                {{ videoArtists }}
+              </div>
+            </div>
             <SButton
               type="cover"
               variant="ghost"
@@ -489,8 +571,10 @@ const toggleLyric = (): void => {
               </template>
             </SDropdownMenu>
           </div>
-          <div class="shrink-0 flex flex-col items-center gap-1 w-[clamp(360px,35%,480px)]">
-            <div class="flex items-center gap-3">
+          <div
+            class="transport-center shrink-0 flex flex-col items-center gap-1 w-[clamp(360px,35%,480px)]"
+          >
+            <div class="transport-playback flex items-center gap-3">
               <SButton
                 type="cover"
                 variant="ghost"
@@ -559,7 +643,7 @@ const toggleLyric = (): void => {
                 </template>
               </SButton>
             </div>
-            <div class="flex items-center gap-2 w-full">
+            <div class="transport-seek flex items-center gap-2 w-full">
               <span
                 class="text-xs text-cover/50 tabular-nums min-w-9 text-center cursor-pointer px-1.5 py-0.5 rounded-md transition-colors hover:bg-cover/10"
                 @click="toggleTimeFormat"
@@ -568,15 +652,26 @@ const toggleLyric = (): void => {
               </span>
               <SSlider
                 :aria-label="t('player.seek')"
+                :aria-description="companionVideo ? t('player.companionVideo.timeline') : undefined"
                 :model-value="position"
                 :min="0"
                 :max="duration"
                 :step="100"
-                :always-show-thumb="false"
+                :always-show-thumb="!!companionVideo"
+                :track-height="companionVideo ? 6 : 4"
                 cover
                 class="flex-1"
                 @drag-end="onSeekDragEnd"
-              />
+              >
+                <template v-if="videoRanges.length" #track-overlay>
+                  <span
+                    v-for="(range, index) in videoRanges"
+                    :key="index"
+                    class="video-range absolute inset-y-0 rounded-full"
+                    :style="range"
+                  />
+                </template>
+              </SSlider>
               <span
                 class="text-xs text-cover/50 tabular-nums min-w-9 text-center cursor-pointer px-1.5 py-0.5 rounded-md transition-colors hover:bg-cover/10"
                 @click="toggleTimeFormat"
@@ -585,8 +680,8 @@ const toggleLyric = (): void => {
               </span>
             </div>
           </div>
-          <div class="flex-1 min-w-0 flex items-center justify-end">
-            <Toolbar cover />
+          <div class="transport-tools flex-1 min-w-0 flex items-center justify-end">
+            <Toolbar cover :hide-secondary="!!companionVideo && immersive" />
           </div>
         </div>
       </div>
@@ -596,6 +691,105 @@ const toggleLyric = (): void => {
 </template>
 
 <style scoped>
+.video-mode {
+  --video-accent: color-mix(in srgb, rgb(var(--s-cover-singer-0, 239 239 239)) 70%, #8ac8ff);
+  --video-transport-height: clamp(90px, 11vh, 110px);
+  --s-cover: 247 248 252;
+}
+
+.video-mode .player-main-area {
+  bottom: var(--video-transport-height);
+}
+
+.video-lyrics {
+  position: absolute;
+  z-index: 4;
+  right: 0;
+  bottom: calc(var(--video-transport-height) + 0.6rem);
+  left: 0;
+  margin-inline: auto;
+  padding: 0.5rem clamp(8px, 3vw, 36px);
+  background: radial-gradient(ellipse at center, rgb(0 0 0 / 0.64), transparent 74%);
+}
+
+.video-transport {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 4px clamp(8px, 2vw, 24px);
+  height: var(--video-transport-height);
+  padding: 8px clamp(12px, 3vw, 48px) 12px;
+  background: linear-gradient(to top, rgb(5 6 9 / 0.98), rgb(5 6 9 / 0.82) 58%, transparent);
+}
+
+.video-transport .transport-center {
+  display: contents;
+}
+
+.video-transport .transport-left {
+  grid-area: 1 / 1;
+}
+
+.video-transport .transport-playback {
+  grid-area: 1 / 2;
+}
+
+.video-transport .transport-tools {
+  grid-area: 1 / 3;
+}
+
+.video-transport .transport-seek {
+  grid-area: 2 / 1 / 3 / -1;
+}
+
+.video-transport :deep(.toolbar-volume) {
+  order: 1;
+}
+
+.video-range {
+  background: var(--video-accent);
+}
+
+.video-transport .transport-left > :not(.video-track-summary),
+.video-transport .transport-playback > :is(:first-child, :last-child) {
+  transition: opacity 200ms ease;
+}
+
+.video-transport-idle .transport-left > :not(.video-track-summary, :focus-within),
+.video-transport-idle .transport-playback > :is(:first-child, :last-child):not(:focus-within) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .video-mode {
+    --video-transport-height: 128px;
+  }
+
+  .video-transport {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .video-transport .transport-playback {
+    grid-area: 1 / 1 / 2 / -1;
+    gap: 2px;
+    justify-self: center;
+  }
+
+  .video-transport .transport-left {
+    grid-area: 2 / 1;
+  }
+
+  .video-transport .transport-tools {
+    grid-area: 2 / 2;
+  }
+
+  .video-transport .transport-seek {
+    grid-row: 3;
+  }
+}
+
 .lyric-area {
   filter: drop-shadow(0px 4px 6px rgba(0, 0, 0, 0.2));
   mask: linear-gradient(

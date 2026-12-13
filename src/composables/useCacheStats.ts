@@ -16,6 +16,7 @@ const stats = ref<CacheStat[]>([
   { id: "lyricTTML", kind: "db", path: "", size: 0 },
   { id: "lyricMatch", kind: "db", path: "", size: 0 },
   { id: "lyricRomanization", kind: "db", path: "", size: 0 },
+  { id: "companionVideoSync", kind: "db", path: "", size: 0 },
 ]);
 const cacheDir = ref<string>("");
 const loading = ref(false);

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
   const status = {
     state: "paused" as PlayerState,
     position: 0,
+    seekRevision: 0,
     duration: 120000,
     currentSource: null as string | null,
     trackLoading: false,
@@ -129,6 +130,7 @@ beforeEach(() => {
   Object.assign(mocks.status, {
     state: "paused",
     position: 0,
+    seekRevision: 0,
     duration: 120000,
     currentSource: null,
     trackLoading: false,

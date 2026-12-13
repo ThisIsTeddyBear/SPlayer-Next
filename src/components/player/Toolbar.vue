@@ -15,6 +15,7 @@ const props = withDefaults(
   defineProps<{
     /** 是否使用封面主题 */
     cover?: boolean;
+    hideSecondary?: boolean;
   }>(),
   { cover: false },
 );
@@ -26,6 +27,11 @@ const { isDesktopLyricOpen } = storeToRefs(settings);
 
 const buttonType = computed<"default" | "cover">(() => (props.cover ? "cover" : "default"));
 const mutedClass = computed(() => (props.cover ? "text-cover/50" : "text-on-surface-variant"));
+const secondaryClass = computed(() =>
+  props.hideSecondary
+    ? "opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto"
+    : "opacity-100",
+);
 
 const lyricButtonType = computed(() =>
   isDesktopLyricOpen.value ? (props.cover ? "cover" : "primary") : buttonType.value,
@@ -81,114 +87,128 @@ const onMoreMenuSelect = (key: string): void => {
 <template>
   <div class="flex items-center gap-1">
     <!-- 在线音质 -->
-    <QualityControl v-if="settings.appearance.showQualitySwitch" :cover="cover" />
-    <SPopover trigger="hover" side="top" :cover="cover" content-class="px-3 pb-2 pt-3">
-      <template #trigger>
-        <SButton
-          :type="buttonType"
-          variant="ghost"
-          circle
-          size="large"
-          :class="mutedClass"
-          @click="toggleMute"
-          @wheel.prevent="onVolumeWheel"
-        >
-          <template #icon>
-            <IconLucideVolumeX v-if="volumePercent === 0" />
-            <IconLucideVolume1 v-else-if="volumePercent < 50" />
-            <IconLucideVolume2 v-else />
-          </template>
-        </SButton>
-      </template>
-      <div class="flex flex-col items-center w-7" @wheel.prevent="onVolumeWheel">
-        <div class="h-30">
-          <SSlider
+    <div
+      v-if="settings.appearance.showQualitySwitch"
+      class="toolbar-quality transition-opacity"
+      :class="secondaryClass"
+    >
+      <QualityControl :cover="cover" />
+    </div>
+    <div class="toolbar-volume flex">
+      <SPopover trigger="hover" side="top" :cover="cover" content-class="px-3 pb-2 pt-3">
+        <template #trigger>
+          <SButton
+            :type="buttonType"
+            variant="ghost"
+            circle
+            size="large"
+            :class="mutedClass"
             :aria-label="t('player.volume')"
-            :aria-valuetext="`${volumePercent}%`"
-            :model-value="status.volume"
-            :min="0"
-            :max="1"
-            :step="0.01"
-            :thumb-size="15"
-            :track-height="5"
-            :cover="cover"
-            vertical
-            @change="player.setVolume($event)"
-          />
+            @click="toggleMute"
+            @wheel.prevent="onVolumeWheel"
+          >
+            <template #icon>
+              <IconLucideVolumeX v-if="volumePercent === 0" />
+              <IconLucideVolume1 v-else-if="volumePercent < 50" />
+              <IconLucideVolume2 v-else />
+            </template>
+          </SButton>
+        </template>
+        <div class="flex flex-col items-center w-7" @wheel.prevent="onVolumeWheel">
+          <div class="h-30">
+            <SSlider
+              :aria-label="t('player.volume')"
+              :aria-valuetext="`${volumePercent}%`"
+              :model-value="status.volume"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :thumb-size="15"
+              :track-height="5"
+              :cover="cover"
+              vertical
+              @change="player.setVolume($event)"
+            />
+          </div>
+          <span class="text-xs tabular-nums mt-2">{{ volumePercent }}%</span>
         </div>
-        <span class="text-xs tabular-nums mt-2">{{ volumePercent }}%</span>
-      </div>
-    </SPopover>
-    <SButton
-      :type="lyricButtonType"
-      :variant="isDesktopLyricOpen ? 'tertiary' : 'ghost'"
-      circle
-      size="large"
-      :class="isDesktopLyricOpen ? undefined : mutedClass"
-      @click="toggleDesktopLyric"
+      </SPopover>
+    </div>
+    <div
+      class="toolbar-secondary flex items-center gap-1 transition-opacity"
+      :class="secondaryClass"
     >
-      <template #icon><IconLucideCaptions /></template>
-    </SButton>
-    <!-- 私人 FM 模式调整 -->
-    <SButton
-      v-if="status.fmMode"
-      :type="buttonType"
-      :variant="fmModeOpen ? 'tertiary' : 'ghost'"
-      circle
-      size="large"
-      :class="fmModeOpen ? undefined : mutedClass"
-      :title="t('player.fm.modeTooltip')"
-      @click="fmModeOpen = true"
-    >
-      <template #icon><IconLucideRadio /></template>
-    </SButton>
-    <!-- 全屏播放器内播放列表 -->
-    <SButton
-      v-else-if="cover"
-      :type="buttonType"
-      :variant="status.fullQueueOpen ? 'tertiary' : 'ghost'"
-      circle
-      size="large"
-      :class="status.fullQueueOpen ? undefined : mutedClass"
-      @click="status.fullQueueOpen = !status.fullQueueOpen"
-    >
-      <template #icon><IconLucideListMusic /></template>
-    </SButton>
-    <!-- 常规播放列表气泡 -->
-    <SPopover
-      v-else
-      v-model:open="status.outerQueueOpen"
-      trigger="click"
-      side="top"
-      :side-offset="12"
-      content-class="!p-0 w-72 h-[min(60vh,520px)] overflow-hidden"
-    >
-      <template #trigger>
-        <SButton
-          :type="status.outerQueueOpen ? 'primary' : buttonType"
-          :variant="status.outerQueueOpen ? 'tertiary' : 'ghost'"
-          circle
-          size="large"
-          :class="status.outerQueueOpen ? undefined : mutedClass"
-        >
-          <template #icon><IconLucideListMusic /></template>
-        </SButton>
-      </template>
-      <QueuePopover @close="status.outerQueueOpen = false" />
-    </SPopover>
-    <SDropdownMenu
-      :items="moreMenuItems"
-      side="top"
-      align="end"
-      :cover="cover"
-      @select="onMoreMenuSelect"
-    >
-      <template #trigger>
-        <SButton :type="buttonType" variant="ghost" circle size="large" :class="mutedClass">
-          <template #icon><IconLucideMoreVertical /></template>
-        </SButton>
-      </template>
-    </SDropdownMenu>
+      <SButton
+        :type="lyricButtonType"
+        :variant="isDesktopLyricOpen ? 'tertiary' : 'ghost'"
+        circle
+        size="large"
+        :class="isDesktopLyricOpen ? undefined : mutedClass"
+        @click="toggleDesktopLyric"
+      >
+        <template #icon><IconLucideCaptions /></template>
+      </SButton>
+      <!-- 私人 FM 模式调整 -->
+      <SButton
+        v-if="status.fmMode"
+        :type="buttonType"
+        :variant="fmModeOpen ? 'tertiary' : 'ghost'"
+        circle
+        size="large"
+        :class="fmModeOpen ? undefined : mutedClass"
+        :title="t('player.fm.modeTooltip')"
+        @click="fmModeOpen = true"
+      >
+        <template #icon><IconLucideRadio /></template>
+      </SButton>
+      <!-- 全屏播放器内播放列表 -->
+      <SButton
+        v-else-if="cover"
+        :type="buttonType"
+        :variant="status.fullQueueOpen ? 'tertiary' : 'ghost'"
+        circle
+        size="large"
+        :class="status.fullQueueOpen ? undefined : mutedClass"
+        @click="status.fullQueueOpen = !status.fullQueueOpen"
+      >
+        <template #icon><IconLucideListMusic /></template>
+      </SButton>
+      <!-- 常规播放列表气泡 -->
+      <SPopover
+        v-else
+        v-model:open="status.outerQueueOpen"
+        trigger="click"
+        side="top"
+        :side-offset="12"
+        content-class="!p-0 w-72 h-[min(60vh,520px)] overflow-hidden"
+      >
+        <template #trigger>
+          <SButton
+            :type="status.outerQueueOpen ? 'primary' : buttonType"
+            :variant="status.outerQueueOpen ? 'tertiary' : 'ghost'"
+            circle
+            size="large"
+            :class="status.outerQueueOpen ? undefined : mutedClass"
+          >
+            <template #icon><IconLucideListMusic /></template>
+          </SButton>
+        </template>
+        <QueuePopover @close="status.outerQueueOpen = false" />
+      </SPopover>
+      <SDropdownMenu
+        :items="moreMenuItems"
+        side="top"
+        align="end"
+        :cover="cover"
+        @select="onMoreMenuSelect"
+      >
+        <template #trigger>
+          <SButton :type="buttonType" variant="ghost" circle size="large" :class="mutedClass">
+            <template #icon><IconLucideMoreVertical /></template>
+          </SButton>
+        </template>
+      </SDropdownMenu>
+    </div>
     <EqualizerDialog v-model:open="equalizerOpen" />
     <SpeedDialog v-model:open="speedOpen" />
     <AbLoopDialog v-model:open="abLoopOpen" />

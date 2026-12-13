@@ -1,4 +1,4 @@
-import type { CompanionVideo } from "@shared/types/companionVideo";
+import { COMPANION_VIDEO_MIN_SEGMENT_MS, type CompanionVideo } from "@shared/types/companionVideo";
 import { toast } from "@/composables/useToast";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
@@ -8,29 +8,44 @@ export const useCompanionVideo = () => {
   const media = useMediaStore();
   const status = useStatusStore();
   const visibility = useDocumentVisibility();
+  const activeTrackId = computed(() => {
+    const track = media.track;
+    if (status.trackLoading || !status.isPlayerExpanded || track?.source !== "local") {
+      return undefined;
+    }
+    return track.id;
+  });
   const available = ref(false);
   const matching = ref(false);
   const video = shallowRef<CompanionVideo | null>(null);
   let requestId = 0;
+  let checking = false;
 
   watch(
-    [() => media.track?.id, () => status.trackLoading, () => status.isPlayerExpanded, visibility],
-    async ([id, loading, expanded, state], _, onCleanup) => {
-      const request = ++requestId;
-      onCleanup(() => {
+    [activeTrackId, visibility],
+    async ([id, state], previous) => {
+      if (id !== previous?.[0]) {
         ++requestId;
-      });
-      available.value = false;
-      matching.value = false;
-      video.value = null;
-      if (!id || loading || !expanded || state !== "visible" || media.track?.source !== "local") {
-        return;
+        checking = false;
+        available.value = false;
+        matching.value = false;
+        video.value = null;
       }
+      if (!id || state !== "visible" || checking || matching.value || video.value) return;
+
+      const request = requestId;
+      checking = true;
       const found = await window.api.player.hasCompanionVideo().catch(() => false);
-      if (request === requestId) available.value = found;
+      if (request !== requestId) return;
+      checking = false;
+      available.value = found;
     },
     { immediate: true },
   );
+
+  onScopeDispose(() => {
+    ++requestId;
+  });
 
   const toggle = async (): Promise<void> => {
     if (video.value) {
@@ -45,7 +60,11 @@ export const useCompanionVideo = () => {
     if (request !== requestId) return;
     matching.value = false;
     video.value = result;
-    if (!result) toast.info(t("player.companionVideo.noMatch"));
+    if (!result) {
+      toast.info(
+        t("player.companionVideo.noMatch", { seconds: COMPANION_VIDEO_MIN_SEGMENT_MS / 1000 }),
+      );
+    }
   };
 
   const onError = (): void => {

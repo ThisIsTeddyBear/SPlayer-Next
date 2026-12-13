@@ -503,6 +503,7 @@ export const seek = async (posMs: number): Promise<void> => {
   const token = ++seekToken;
   const trackGeneration = trackToken;
   playback.setSeeking(true);
+  status.seekRevision++;
   status.position = target;
   playback.setCurrentTime(target, { force: true });
 
@@ -534,6 +535,7 @@ export const markSeek = (posMs: number): void => {
   if (status.trackLoading) return;
   ++seekToken;
   playback.setSeeking(false);
+  status.seekRevision++;
   status.position = posMs;
   playback.setCurrentTime(posMs, { force: true });
   seekTarget = null;

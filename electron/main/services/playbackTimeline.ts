@@ -24,7 +24,8 @@ export const beginPlaybackLoad = (
     end > start
       ? { startMs: start, durationMs: end - start }
       : null;
-  companionAudioPath = track?.source === "local" && !track.cuePath && !cueRange ? track.path : undefined;
+  companionAudioPath =
+    track?.source === "local" && !track.cuePath && !cueRange ? track.path : undefined;
   return ++generation;
 };
 

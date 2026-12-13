@@ -118,6 +118,16 @@ export const initDatabase = (): void => {
       PRIMARY KEY (fingerprint, platform)
     );
 
+    CREATE TABLE IF NOT EXISTS companion_video_cache (
+      pair_key TEXT PRIMARY KEY,
+      file_versions TEXT NOT NULL,
+      algorithm_version INTEGER NOT NULL,
+      segments TEXT NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_companion_video_cache_last_used
+      ON companion_video_cache(last_used_at);
+
     CREATE TABLE IF NOT EXISTS lyric_ttml_cache (
       platform TEXT NOT NULL,
       id TEXT NOT NULL,

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +8,12 @@ import {
   type CompanionVideo,
   type CompanionVideoSegment,
 } from "@shared/types/companionVideo";
+import { buildCompanionVideoTimeline } from "@shared/utils/companionVideoTimeline";
+import {
+  getCachedCompanionVideoSegments,
+  getCompanionVideoCacheGeneration,
+  setCachedCompanionVideoSegments,
+} from "@main/database/companionVideoCache";
 import { playerLog } from "@main/utils/logger";
 import { getEngine } from "./engine";
 import {
@@ -20,15 +26,16 @@ interface PreparedVideo {
   generation: number;
   path: string;
   contentType: string;
-  audioVersion: string;
   videoVersion: string;
-  video: CompanionVideo;
+  url: string;
 }
 
 let prepared: PreparedVideo | undefined;
 let pending: { generation: number; promise: Promise<CompanionVideo | null> } | undefined;
 
-const fileVersion = ({ dev, ino, size, mtimeMs }: Stats): string => `${dev}:${ino}:${size}:${mtimeMs}`;
+/** 同时检查文件身份和修改时间，替换文件或保留 mtime 的编辑也会使缓存失效。 */
+const fileVersion = ({ dev, ino, size, mtimeMs, ctimeMs }: Stats): string =>
+  `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
 
 const videoTypes = {
   ".mp4": "video/mp4",
@@ -67,7 +74,10 @@ export const hasCompanionVideo = async (): Promise<boolean> => {
   }
 };
 
-const matchVideo = async (audioPath: string, generation: number): Promise<CompanionVideo | null> => {
+const matchVideo = async (
+  audioPath: string,
+  generation: number,
+): Promise<CompanionVideo | null> => {
   const file = await findVideo(audioPath);
   if (!file || !isCurrentPlaybackLoad(generation)) return null;
   const { path: videoPath, contentType } = file;
@@ -76,35 +86,32 @@ const matchVideo = async (audioPath: string, generation: number): Promise<Compan
   if (!audioFile.isFile() || !videoFile.isFile() || !isCurrentPlaybackLoad(generation)) return null;
   const audioVersion = fileVersion(audioFile);
   const videoVersion = fileVersion(videoFile);
-  if (
-    prepared?.generation === generation &&
-    prepared.path === videoPath &&
-    prepared.audioVersion === audioVersion &&
-    prepared.videoVersion === videoVersion
-  ) {
-    return prepared.video;
+  const pairKey = createHash("sha256")
+    .update(JSON.stringify([path.normalize(audioPath), videoPath]))
+    .digest("hex");
+  const fileVersions = `${audioVersion}|${videoVersion}`;
+  let segments = getCachedCompanionVideoSegments(pairKey, fileVersions);
+
+  if (segments === undefined) {
+    const cacheGeneration = getCompanionVideoCacheGeneration();
+    const engine = getEngine();
+    // 跳过原生构建的开发模式可能仍在使用旧的二进制模块。
+    if (!("matchCompanionVideo" in engine) || typeof engine.matchCompanionVideo !== "function") {
+      return null;
+    }
+    const matches: CompanionVideoSegment[] = await engine.matchCompanionVideo(audioPath, videoPath);
+    segments = buildCompanionVideoTimeline(matches);
+    const [currentAudio, currentVideo] = await Promise.all([stat(audioPath), stat(videoPath)]);
+    if (fileVersion(currentAudio) !== audioVersion || fileVersion(currentVideo) !== videoVersion) {
+      return null;
+    }
+    setCachedCompanionVideoSegments(pairKey, fileVersions, segments, cacheGeneration);
   }
 
-  const engine = getEngine();
-  // 跳过原生构建的开发模式可能仍在使用旧的二进制模块。
-  if (!("matchCompanionVideo" in engine) || typeof engine.matchCompanionVideo !== "function") {
-    return null;
-  }
-  const segments: CompanionVideoSegment[] = await engine.matchCompanionVideo(audioPath, videoPath);
   if (!segments.length || !isCurrentPlaybackLoad(generation)) return null;
-  const [currentAudio, currentVideo] = await Promise.all([stat(audioPath), stat(videoPath)]);
-  if (
-    !isCurrentPlaybackLoad(generation) ||
-    fileVersion(currentAudio) !== audioVersion ||
-    fileVersion(currentVideo) !== videoVersion
-  ) {
-    return null;
-  }
-
   const url = `${COMPANION_VIDEO_SCHEME}://media/${randomUUID()}`;
-  const video = { url, segments };
-  prepared = { generation, path: videoPath, contentType, audioVersion, videoVersion, video };
-  return video;
+  prepared = { generation, path: videoPath, contentType, videoVersion, url };
+  return { url, segments };
 };
 
 export const prepareCompanionVideo = async (): Promise<CompanionVideo | null> => {
@@ -142,7 +149,7 @@ const readRange = (header: string | null, size: number): [number, number] | null
 /** 仅为当前已匹配的视频签发范围读取能力，渲染进程不能指定本地文件路径。 */
 export const serveCompanionVideo = async (request: Request): Promise<Response> => {
   const current = prepared;
-  if (!current || current.video.url !== request.url || !isCurrentPlaybackLoad(current.generation)) {
+  if (!current || current.url !== request.url || !isCurrentPlaybackLoad(current.generation)) {
     return new Response(null, { status: 404 });
   }
   if (request.method !== "GET" && request.method !== "HEAD") {

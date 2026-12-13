@@ -13,6 +13,7 @@ export const useStatusStore = defineStore(
   () => {
     const state = ref<PlayerState>("idle");
     const position = ref(0);
+    const seekRevision = ref(0);
     const duration = ref(0);
     const volume = ref(1);
     const bitPerfectActive = ref(false);
@@ -68,6 +69,7 @@ export const useStatusStore = defineStore(
     return {
       state,
       position,
+      seekRevision,
       duration,
       volume,
       bitPerfectActive,
