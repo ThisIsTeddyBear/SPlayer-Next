@@ -6,44 +6,155 @@ import {
 
 const MAX_GAP_MS = 1_000;
 const OFFSET_TOLERANCE_MS = 40;
+const MAX_ANCHORED_GAP_MS = 10_000;
+const MIN_ANCHORED_MATCH_MS = 3_000;
+const MIN_ANCHORED_COVERAGE = 0.25;
+const MAX_NEARBY_GAP_MS = 4_000;
+const MIN_NEARBY_HIT_MS = 2_000;
 const MAX_BRIDGE_MS = 30_000;
 const MAX_EDGE_MS = 12_000;
 const MAX_OFFSET_CHANGE_MS = 240;
 const MIN_BRIDGE_RATE = 0.96;
 const MAX_BRIDGE_RATE = 1.04;
 
+interface MatchGroup {
+  segment: CompanionVideoSegment;
+  hits: CompanionVideoSegment[];
+}
+
+const duration = (segment: CompanionVideoSegment): number =>
+  segment.audioEndMs - segment.audioStartMs;
+
+const videoEnd = (segment: CompanionVideoSegment): number =>
+  segment.videoStartMs + duration(segment);
+
+const sameOffset = (first: CompanionVideoSegment, second: CompanionVideoSegment): boolean =>
+  Math.abs(second.videoStartMs - first.videoStartMs - (second.audioStartMs - first.audioStartMs)) <=
+  OFFSET_TOLERANCE_MS;
+
+/** 短片段必须沿同一时间偏移互相印证，且不能占用另一处长匹配的画面。 */
+const findSupportedGroups = (
+  groups: readonly MatchGroup[],
+  anchor: CompanionVideoSegment | undefined,
+  boundary: CompanionVideoSegment | undefined,
+  forward: boolean,
+): MatchGroup[] => {
+  if (!anchor) return [];
+
+  const supported: MatchGroup[] = [];
+  let previous = anchor;
+  let matchedMs = 0;
+  let hitCount = 0;
+  let confirmedCount = 0;
+  for (const group of groups) {
+    const { segment, hits } = group;
+    const earlier = forward ? previous : segment;
+    const later = forward ? segment : previous;
+    const gap = later.audioStartMs - earlier.audioEndMs;
+    if (
+      gap < 0 ||
+      gap > MAX_ANCHORED_GAP_MS ||
+      later.videoStartMs < videoEnd(earlier) ||
+      !sameOffset(anchor, segment)
+    ) {
+      break;
+    }
+
+    if (
+      boundary &&
+      (forward
+        ? segment.audioEndMs > boundary.audioStartMs || videoEnd(segment) > boundary.videoStartMs
+        : segment.audioStartMs < boundary.audioEndMs || segment.videoStartMs < videoEnd(boundary))
+    ) {
+      break;
+    }
+
+    supported.push(group);
+    matchedMs += hits.reduce((sum, hit) => sum + duration(hit), 0);
+    hitCount += hits.length;
+    const extensionMs = forward
+      ? segment.audioEndMs - anchor.audioEndMs
+      : anchor.audioStartMs - segment.audioStartMs;
+    const corroborated = hitCount >= 2 && matchedMs >= MIN_ANCHORED_MATCH_MS;
+    const nearbyHit =
+      supported.length === 1 &&
+      gap <= MAX_NEARBY_GAP_MS &&
+      hits.some((hit) => duration(hit) >= MIN_NEARBY_HIT_MS);
+    if ((corroborated || nearbyHit) && matchedMs >= extensionMs * MIN_ANCHORED_COVERAGE) {
+      confirmedCount = supported.length;
+    }
+    previous = segment;
+  }
+
+  return supported.slice(0, confirmedCount);
+};
+
 /**
- * 连接偏移一致的短间隔，只有包含足够长原始匹配的区段才会播放。
+ * 合并同一偏移的命中，并保留有长匹配支撑的短命中供后续推算。
  * @param matches - 按音频起点排序的原始匹配
  * @returns 合并后的可播放片段
  */
 export const buildCompanionVideoTimeline = (
   matches: readonly CompanionVideoSegment[],
 ): CompanionVideoSegment[] => {
-  const groups: { segment: CompanionVideoSegment; hasLongMatch: boolean }[] = [];
+  const groups: MatchGroup[] = [];
 
   for (const match of matches) {
-    const hasLongMatch = match.audioEndMs - match.audioStartMs >= COMPANION_VIDEO_MIN_SEGMENT_MS;
     const previous = groups.at(-1);
-    if (previous) {
-      const gap = match.audioStartMs - previous.segment.audioEndMs;
-      const expectedVideoStart =
-        previous.segment.videoStartMs + match.audioStartMs - previous.segment.audioStartMs;
-      if (
-        gap >= 0 &&
-        gap <= MAX_GAP_MS &&
-        Math.abs(match.videoStartMs - expectedVideoStart) <= OFFSET_TOLERANCE_MS
-      ) {
-        previous.segment.audioEndMs = match.audioEndMs;
-        previous.hasLongMatch ||= hasLongMatch;
-        continue;
+    const lastHit = previous?.hits.at(-1);
+    if (
+      previous &&
+      lastHit &&
+      match.audioStartMs - previous.segment.audioEndMs <= MAX_GAP_MS &&
+      sameOffset(previous.segment, match) &&
+      sameOffset(lastHit, match)
+    ) {
+      previous.segment.audioEndMs = Math.max(previous.segment.audioEndMs, match.audioEndMs);
+      if (match.audioStartMs <= lastHit.audioEndMs) {
+        lastHit.audioEndMs = Math.max(lastHit.audioEndMs, match.audioEndMs);
+      } else {
+        previous.hits.push({ ...match });
       }
+      continue;
     }
 
-    groups.push({ segment: { ...match }, hasLongMatch });
+    groups.push({ segment: { ...match }, hits: [{ ...match }] });
   }
 
-  return groups.filter(({ hasLongMatch }) => hasLongMatch).map(({ segment }) => segment);
+  const anchorIndexes = groups.flatMap(({ hits }, index) =>
+    hits.some((hit) => duration(hit) >= COMPANION_VIDEO_MIN_SEGMENT_MS) ? [index] : [],
+  );
+  if (!anchorIndexes.length) return [];
+
+  const timeline: CompanionVideoSegment[] = [];
+  let previousIndex = -1;
+  for (const index of [...anchorIndexes, groups.length]) {
+    const shortGroups = groups.slice(previousIndex + 1, index);
+    const previous = groups[previousIndex]?.segment;
+    const next = groups[index]?.segment;
+    const supported = new Set([
+      ...findSupportedGroups(shortGroups, previous, next, true),
+      ...findSupportedGroups([...shortGroups].reverse(), next, previous, false),
+    ]);
+    const candidates = shortGroups.filter((group) => supported.has(group));
+    for (const [candidateIndex, { segment, hits }] of candidates.entries()) {
+      const before = candidates[candidateIndex - 1]?.segment;
+      const after = candidates[candidateIndex + 1]?.segment;
+      if (
+        (before &&
+          (before.audioEndMs > segment.audioStartMs || videoEnd(before) > segment.videoStartMs)) ||
+        (after &&
+          (segment.audioEndMs > after.audioStartMs || videoEnd(segment) > after.videoStartMs))
+      ) {
+        continue;
+      }
+      timeline.push(...hits);
+    }
+    if (next) timeline.push(next);
+    previousIndex = index;
+  }
+
+  return timeline;
 };
 
 /** 用相邻匹配推算可连续播放的间隔，保留匹配片段各自的原始时间。 */
@@ -63,9 +174,11 @@ export const inferCompanionVideoContinuations = (
     if (next.audioEndMs <= previous.audioEndMs) continue;
 
     const audioGap = next.audioStartMs - previous.audioEndMs;
-    const videoStartMs = previous.videoStartMs + previous.audioEndMs - previous.audioStartMs;
+    const videoStartMs = videoEnd(previous);
     const videoGap = next.videoStartMs - videoStartMs;
-    const videoRate = audioGap > 0 ? videoGap / audioGap : 1;
+    // 短间隔内的微小偏移是匹配粒度误差，原速播放可避免瞬间切回封面。
+    const useNominalRate = audioGap <= MAX_GAP_MS && videoGap > 0 && sameOffset(previous, next);
+    const videoRate = audioGap > 0 && !useNominalRate ? videoGap / audioGap : 1;
     const bridgeIsSafe =
       audioGap >= 0 &&
       audioGap <= MAX_BRIDGE_MS &&
@@ -73,7 +186,8 @@ export const inferCompanionVideoContinuations = (
       Math.abs(videoGap - audioGap) <= MAX_OFFSET_CHANGE_MS &&
       videoRate >= MIN_BRIDGE_RATE &&
       videoRate <= MAX_BRIDGE_RATE &&
-      next.videoStartMs <= videoDurationMs;
+      next.videoStartMs <= videoDurationMs &&
+      (!useNominalRate || videoStartMs + audioGap <= videoDurationMs);
 
     if (index === 1) firstBridgeIsSafe = bridgeIsSafe;
     lastBridgeIsSafe = bridgeIsSafe;
@@ -90,7 +204,12 @@ export const inferCompanionVideoContinuations = (
 
   const first = matches[0];
   const intro = Math.min(first.audioStartMs, first.videoStartMs);
-  if (firstBridgeIsSafe && first.audioStartMs <= MAX_EDGE_MS && intro > 0) {
+  if (
+    firstBridgeIsSafe &&
+    duration(first) >= COMPANION_VIDEO_MIN_SEGMENT_MS &&
+    first.audioStartMs <= MAX_EDGE_MS &&
+    intro > 0
+  ) {
     ranges.unshift({
       audioStartMs: first.audioStartMs - intro,
       audioEndMs: first.audioStartMs,
@@ -98,14 +217,19 @@ export const inferCompanionVideoContinuations = (
       videoRate: 1,
     });
   }
-  const videoEnd = previous.videoStartMs + previous.audioEndMs - previous.audioStartMs;
+  const lastVideoEnd = videoEnd(previous);
   const remainingAudio = audioDurationMs - previous.audioEndMs;
-  const outro = Math.min(remainingAudio, videoDurationMs - videoEnd);
-  if (lastBridgeIsSafe && remainingAudio <= MAX_EDGE_MS && outro > 0) {
+  const outro = Math.min(remainingAudio, videoDurationMs - lastVideoEnd);
+  if (
+    lastBridgeIsSafe &&
+    duration(previous) >= COMPANION_VIDEO_MIN_SEGMENT_MS &&
+    remainingAudio <= MAX_EDGE_MS &&
+    outro > 0
+  ) {
     ranges.push({
       audioStartMs: previous.audioEndMs,
       audioEndMs: previous.audioEndMs + outro,
-      videoStartMs: videoEnd,
+      videoStartMs: lastVideoEnd,
       videoRate: 1,
     });
   }

@@ -38,6 +38,91 @@ it("leaves chains of short matches hidden without a four-second match", () => {
   expect(buildCompanionVideoTimeline(matches)).toEqual([]);
 });
 
+it("keeps Haaniya's short hits and bridges them at the same offset up to the cut", () => {
+  const matches = [
+    { audioStartMs: 43_260, audioEndMs: 87_260, videoStartMs: 34_000 },
+    { audioStartMs: 95_260, audioEndMs: 96_260, videoStartMs: 86_000 },
+    { audioStartMs: 96_760, audioEndMs: 99_260, videoStartMs: 87_500 },
+    { audioStartMs: 103_260, audioEndMs: 105_260, videoStartMs: 94_000 },
+    { audioStartMs: 110_080, audioEndMs: 161_580, videoStartMs: 96_500 },
+  ];
+  const timeline = buildCompanionVideoTimeline(matches);
+
+  expect(timeline).toEqual(matches);
+  expect(inferCompanionVideoContinuations(timeline, 195_952, 184_821)).toEqual([
+    { audioStartMs: 87_260, audioEndMs: 95_260, videoStartMs: 78_000, videoRate: 1 },
+    { audioStartMs: 96_260, audioEndMs: 96_760, videoStartMs: 87_000, videoRate: 1 },
+    { audioStartMs: 99_260, audioEndMs: 103_260, videoStartMs: 90_000, videoRate: 1 },
+  ]);
+});
+
+it("keeps supported hits before a long match without guessing at the intro", () => {
+  const matches = [
+    { audioStartMs: 11_000, audioEndMs: 12_500, videoStartMs: 13_000 },
+    { audioStartMs: 14_000, audioEndMs: 16_000, videoStartMs: 16_000 },
+    { audioStartMs: 20_000, audioEndMs: 26_000, videoStartMs: 22_000 },
+  ];
+  const timeline = buildCompanionVideoTimeline(matches);
+
+  expect(timeline).toEqual(matches);
+  expect(inferCompanionVideoContinuations(timeline, 50_000, 52_000)).toEqual([
+    { audioStartMs: 12_500, audioEndMs: 14_000, videoStartMs: 14_500, videoRate: 1 },
+    { audioStartMs: 16_000, audioEndMs: 20_000, videoStartMs: 18_000, videoRate: 1 },
+  ]);
+});
+
+it("keeps the final Haaniya hit even when a recheck extends the preceding long match", () => {
+  const matches = [
+    { audioStartMs: 43_260, audioEndMs: 99_260, videoStartMs: 34_000 },
+    { audioStartMs: 103_260, audioEndMs: 105_260, videoStartMs: 94_000 },
+    { audioStartMs: 110_080, audioEndMs: 161_580, videoStartMs: 96_500 },
+  ];
+
+  expect(buildCompanionVideoTimeline(matches)).toEqual(matches);
+});
+
+it("keeps video on across a short gap with one fingerprint hop of timing jitter", () => {
+  const matches = [
+    { audioStartMs: 15_000, audioEndMs: 20_000, videoStartMs: 17_000 },
+    { audioStartMs: 20_200, audioEndMs: 25_200, videoStartMs: 22_220 },
+  ];
+
+  expect(inferCompanionVideoContinuations(matches, 50_000, 52_000)).toEqual([
+    { audioStartMs: 20_000, audioEndMs: 20_200, videoStartMs: 22_000, videoRate: 1 },
+  ]);
+});
+
+it("counts overlapping hits only once when checking evidence for a gap", () => {
+  const anchor = { audioStartMs: 0, audioEndMs: 5_000, videoStartMs: 1_000 };
+  const matches = [
+    anchor,
+    { audioStartMs: 9_000, audioEndMs: 10_800, videoStartMs: 10_000 },
+    { audioStartMs: 9_200, audioEndMs: 11_000, videoStartMs: 10_200 },
+  ];
+
+  expect(buildCompanionVideoTimeline(matches)).toEqual([anchor]);
+});
+
+it("leaves sparse hits hidden and avoids spending footage needed after a cut", () => {
+  const first = { audioStartMs: 0, audioEndMs: 5_000, videoStartMs: 0 };
+  const next = { audioStartMs: 15_000, audioEndMs: 20_000, videoStartMs: 11_000 };
+  const sparse = [
+    { audioStartMs: 14_000, audioEndMs: 15_500, videoStartMs: 14_000 },
+    { audioStartMs: 25_000, audioEndMs: 26_500, videoStartMs: 25_000 },
+  ];
+  const overlapsCut = [
+    { audioStartMs: 8_000, audioEndMs: 10_000, videoStartMs: 8_000 },
+    { audioStartMs: 11_000, audioEndMs: 13_000, videoStartMs: 11_000 },
+  ];
+
+  expect(buildCompanionVideoTimeline([first, ...sparse])).toEqual([first]);
+  expect(buildCompanionVideoTimeline([first, ...overlapsCut, next])).toEqual([
+    first,
+    overlapsCut[0],
+    next,
+  ]);
+});
+
 it("bridges a long gap and uses available intro and outro footage", () => {
   const matches = [
     { audioStartMs: 8_000, audioEndMs: 22_000, videoStartMs: 10_000 },

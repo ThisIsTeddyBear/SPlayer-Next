@@ -103,6 +103,19 @@ it("retries analysis errors and remembers a completed result with no synced rang
   expect(matchCompanionVideo).toHaveBeenCalledTimes(2);
 });
 
+it("rematches an older timeline without discarding its saved framing", async () => {
+  const initial = await prepare();
+  const { cacheCompanionVideoFraming } = await import("./companionVideo");
+  const framing = { top: 0.125, bottom: 0.125 };
+  await cacheCompanionVideoFraming(initial?.url, framing);
+  database.exec("UPDATE companion_video_cache SET algorithm_version = 1");
+
+  const rebuilt = await prepare();
+  expect(matchCompanionVideo).toHaveBeenCalledTimes(2);
+  expect(rebuilt?.segments).toEqual(segments);
+  expect(rebuilt?.framing).toEqual(framing);
+});
+
 it("restores confirmed framing after reopening and invalidates it only when the video changes", async () => {
   const framing = { top: 0.125, bottom: 0.125 };
   const initial = await prepare();

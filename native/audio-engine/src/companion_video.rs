@@ -14,6 +14,10 @@ const BLOCK_FRAMES: usize = 100;
 const SECTION_FRAMES: usize = 25;
 const MAX_FRAMES: usize = 15 * 60 * SAMPLE_RATE / HOP_SIZE;
 const MIN_MATCH: f32 = 0.66;
+const MIN_SECTION_MATCH: f32 = 0.58;
+const MIN_RECHECK_MATCH: f32 = 0.72;
+const MIN_RECHECK_ANCHOR_MS: u32 = 4_000;
+const MAX_RECHECK_GAP_MS: u32 = 10_000;
 const MIN_PEAK_GAP: f32 = 0.035;
 const SAME_PEAK_FRAMES: usize = 10;
 
@@ -71,6 +75,71 @@ fn fingerprint(path: &str) -> Result<Vec<Feature>> {
     }
 
     Ok(features)
+}
+
+fn section_matches(audio: &[Feature], video: &[Feature], threshold: f32) -> bool {
+    let mut dot = 0.0;
+    let mut audio_power = 0.0;
+    let mut video_power = 0.0;
+    for (&a, &b) in audio.iter().flatten().zip(video.iter().flatten()) {
+        dot += a * b;
+        audio_power += a * a;
+        video_power += b * b;
+    }
+    let energy = (audio_power * video_power).sqrt();
+    energy >= 0.5 && dot >= energy * threshold
+}
+
+/// 对偏移一致且至少一端有长匹配的间隔，在原位置复核短窗口。
+fn recover_matched_sections(
+    audio: &[Feature],
+    video: &[Feature],
+    matches: &[Segment],
+) -> Vec<Segment> {
+    let mut recovered = Vec::new();
+    let mut covered_audio_end = 0;
+    for pair in matches.windows(2) {
+        let previous = &pair[0];
+        let next = &pair[1];
+        covered_audio_end = previous.audio_end_ms.max(covered_audio_end);
+        if covered_audio_end > previous.audio_end_ms {
+            continue;
+        }
+        let previous_length = previous.audio_end_ms - previous.audio_start_ms;
+        let next_length = next.audio_end_ms - next.audio_start_ms;
+        let Some(gap) = next.audio_start_ms.checked_sub(previous.audio_end_ms) else {
+            continue;
+        };
+        let video_start_ms = previous.video_start_ms + previous_length;
+        if gap > MAX_RECHECK_GAP_MS
+            || next.video_start_ms.checked_sub(video_start_ms) != Some(gap)
+            || previous_length.max(next_length) < MIN_RECHECK_ANCHOR_MS
+        {
+            continue;
+        }
+
+        let audio_start = (previous.audio_end_ms / HOP_MS) as usize;
+        let video_start = (video_start_ms / HOP_MS) as usize;
+        let gap_frames = (gap / HOP_MS) as usize;
+        let audio_gap = &audio[audio_start..audio_start + gap_frames];
+        let video_gap = &video[video_start..video_start + gap_frames];
+        for (index, (audio_section, video_section)) in audio_gap
+            .chunks_exact(SECTION_FRAMES)
+            .zip(video_gap.chunks_exact(SECTION_FRAMES))
+            .enumerate()
+        {
+            if section_matches(audio_section, video_section, MIN_RECHECK_MATCH) {
+                let offset = (index * SECTION_FRAMES) as u32 * HOP_MS;
+                let audio_start_ms = previous.audio_end_ms + offset;
+                recovered.push(Segment {
+                    audio_start_ms,
+                    audio_end_ms: audio_start_ms + SECTION_FRAMES as u32 * HOP_MS,
+                    video_start_ms: video_start_ms + offset,
+                });
+            }
+        }
+    }
+    recovered
 }
 
 /// 利用归一化互相关在完整音轨中搜索各视频片段，拒绝置信度不足或有歧义的峰值。
@@ -164,16 +233,7 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
             let offset = section_index * SECTION_FRAMES;
             let audio_start = best + offset;
             let audio_section = &audio[audio_start..audio_start + section.len()];
-            let dot: f32 = audio_section
-                .iter()
-                .flatten()
-                .zip(section.iter().flatten())
-                .map(|(a, b)| a * b)
-                .sum();
-            let audio_power = (energies[audio_start + section.len()] - energies[audio_start]) as f32;
-            let video_power: f32 = section.iter().flatten().map(|value| value * value).sum();
-            let energy = (audio_power * video_power).sqrt();
-            if energy < 0.5 || dot < energy * 0.58 {
+            if !section_matches(audio_section, section, MIN_SECTION_MATCH) {
                 continue;
             }
 
@@ -198,6 +258,11 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
     }
 
     segments.sort_by_key(|segment| segment.audio_start_ms);
+    let recovered = recover_matched_sections(audio, video, &segments);
+    if !recovered.is_empty() {
+        segments.extend(recovered);
+        segments.sort_by_key(|segment| segment.audio_start_ms);
+    }
     segments
 }
 
@@ -234,5 +299,34 @@ mod tests {
         assert_eq!(matches[1].audio_start_ms, 9_200);
         assert_eq!(matches[1].audio_end_ms, 13_200);
         assert_eq!(matches[1].video_start_ms, 6_000);
+    }
+
+    #[test]
+    fn rechecks_only_waveform_supported_sections_at_a_shared_offset() {
+        let audio = vec![[1.0; BANDS]; 500];
+        let mut video = audio.clone();
+        video[225..250].fill([-1.0; BANDS]);
+        let mut anchors = [
+            Segment {
+                audio_start_ms: 0,
+                audio_end_ms: 4_000,
+                video_start_ms: 0,
+            },
+            Segment {
+                audio_start_ms: 5_500,
+                audio_end_ms: 9_500,
+                video_start_ms: 5_500,
+            },
+        ];
+
+        let recovered = recover_matched_sections(&audio, &video, &anchors);
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(recovered[0].audio_start_ms, 4_000);
+        assert_eq!(recovered[0].audio_end_ms, 4_500);
+        assert_eq!(recovered[1].audio_start_ms, 5_000);
+        assert_eq!(recovered[1].video_start_ms, 5_000);
+
+        anchors[1].video_start_ms = 5_000;
+        assert!(recover_matched_sections(&audio, &video, &anchors).is_empty());
     }
 }
