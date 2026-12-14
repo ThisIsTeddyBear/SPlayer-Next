@@ -85,8 +85,8 @@ it("uses each picture edge for its glow and ignores the cropped bands", () => {
   });
 
   expect(sampleVideoEdgeColors(image, 14 / height, 12 / height)).toEqual({
-    top: { left: "rgb(32 32 32)", center: "rgb(32 32 32)", right: "rgb(32 32 32)" },
-    bottom: { left: "rgb(96 96 96)", center: "rgb(96 96 96)", right: "rgb(96 96 96)" },
+    top: { left: [32, 32, 32], center: [32, 32, 32], right: [32, 32, 32] },
+    bottom: { left: [96, 96, 96], center: [96, 96, 96], right: [96, 96, 96] },
   });
 });
 
@@ -98,8 +98,8 @@ it("keeps cyan and gold in their own regions and caps bright whites", () => {
   });
 
   expect(sampleVideoEdgeColors(image, 0, 0).top).toEqual({
-    left: "rgb(0 106 152)",
-    center: "rgb(152 152 152)",
-    right: "rgb(152 76 0)",
+    left: [0, 106, 152],
+    center: [152, 152, 152],
+    right: [152, 76, 0],
   });
 });

@@ -5,6 +5,7 @@ import {
   inspectVideoFraming,
   sampleVideoEdgeColors,
   type VideoFramingSample,
+  type VideoLetterbox,
 } from "@/utils/companionVideoFraming";
 
 const SAMPLE_WIDTH = 160;
@@ -12,14 +13,19 @@ const SAMPLE_HEIGHT = 108;
 const CROP_EDGE_INSET = 0.5 / SAMPLE_HEIGHT;
 const AMBIENT_WIDTH = 32;
 const AMBIENT_HEIGHT = 24;
-const INITIAL_SAMPLE_INTERVAL_MS = 140;
+const AMBIENT_SAMPLE_INTERVAL_MS = 100;
+const INITIAL_FRAMING_INTERVAL_MS = 140;
 const REVEAL_TIMEOUT_MS = 400;
-const SAMPLE_INTERVAL_MS = 650;
-const RETRY_SAMPLE_INTERVAL_MS = 2_000;
+const FRAMING_SAMPLE_INTERVAL_MS = 650;
+const FRAMING_RETRY_INTERVAL_MS = 2_000;
 const RECENT_FRAME_LIMIT = 12;
-const DARK_EDGE = { left: "black", center: "black", right: "black" };
 
-/** 只在视频可见时稀疏采样，确认后固定取景，避免画面随镜头明暗跳动。 */
+interface AmbientLighting {
+  colors: ReturnType<typeof sampleVideoEdgeColors>;
+  transitionMs: number;
+}
+
+/** 视频可见时按不同频率检测取景和更新环境光。 */
 export const useCompanionVideoFraming = (
   element: Ref<HTMLVideoElement | null>,
   viewport: Ref<HTMLDivElement | null>,
@@ -29,10 +35,7 @@ export const useCompanionVideoFraming = (
 ) => {
   const sourceAspect = ref(16 / 9);
   const framing = shallowRef(initialFraming);
-  const edgeColors = shallowRef<ReturnType<typeof sampleVideoEdgeColors>>({
-    top: DARK_EDGE,
-    bottom: DARK_EDGE,
-  });
+  const ambientLighting = shallowRef<AmbientLighting>();
   const readyToReveal = ref(initialFraming !== undefined);
   const { width, height } = useElementSize(viewport);
   const reducedMotion = usePreferredReducedMotion();
@@ -51,6 +54,7 @@ export const useCompanionVideoFraming = (
       height.value - width.value / picture.value.aspect >= 4,
   );
   const recentFrames: VideoFramingSample[] = [];
+  let provisionalFraming: VideoLetterbox | undefined;
   let framesChecked = 0;
   let context: CanvasRenderingContext2D | null | undefined;
   let samplingFailed = false;
@@ -71,7 +75,13 @@ export const useCompanionVideoFraming = (
   const needsFrameSamples = (): boolean =>
     !samplingFailed && (!framing.value || ambientVisible.value);
 
-  const sample = (video: HTMLVideoElement, mediaTime: number): void => {
+  const sample = (
+    video: HTMLVideoElement,
+    mediaTime: number,
+    framingDue: boolean,
+    ambientDue: boolean,
+    refreshGlow: boolean,
+  ): void => {
     if (
       !needsFrameSamples() ||
       video.seeking ||
@@ -81,13 +91,11 @@ export const useCompanionVideoFraming = (
     }
 
     const minMediaGap = readyToReveal.value ? 0.25 : 0.1;
-    const framingFinished = framing.value !== undefined;
     const checkFraming =
-      !framingFinished &&
-      !recentFrames.some(({ time }) => Math.abs(time - mediaTime) < minMediaGap);
-    if (!checkFraming && !ambientVisible.value) return;
-    const sampleWidth = framingFinished ? AMBIENT_WIDTH : SAMPLE_WIDTH;
-    const sampleHeight = framingFinished ? AMBIENT_HEIGHT : SAMPLE_HEIGHT;
+      framingDue && !recentFrames.some(({ time }) => Math.abs(time - mediaTime) < minMediaGap);
+    if (!checkFraming && !ambientDue) return;
+    const sampleWidth = checkFraming ? SAMPLE_WIDTH : AMBIENT_WIDTH;
+    const sampleHeight = checkFraming ? SAMPLE_HEIGHT : AMBIENT_HEIGHT;
 
     if (context === undefined) {
       const canvas = document.createElement("canvas");
@@ -97,6 +105,7 @@ export const useCompanionVideoFraming = (
     if (!context) {
       samplingFailed = true;
       readyToReveal.value = true;
+      ambientLighting.value = undefined;
       return;
     }
     if (context.canvas.width !== sampleWidth || context.canvas.height !== sampleHeight) {
@@ -113,13 +122,16 @@ export const useCompanionVideoFraming = (
       if (error instanceof DOMException && error.name === "InvalidStateError") return;
       samplingFailed = true;
       readyToReveal.value = true;
+      ambientLighting.value = undefined;
       context = undefined;
       console.warn("[companion video] Could not sample video frames", error);
       return;
     }
 
-    const observation = checkFraming ? inspectVideoFraming(frame) : null;
+    let framingChanged = false;
     if (checkFraming) {
+      const observation = inspectVideoFraming(frame);
+      if (observation) provisionalFraming = observation;
       if (recentFrames.length === RECENT_FRAME_LIMIT) recentFrames.shift();
       recentFrames.push({ time: mediaTime, framing: observation });
       framesChecked++;
@@ -130,51 +142,94 @@ export const useCompanionVideoFraming = (
           bottom: confirmed.bottom / SAMPLE_HEIGHT,
         };
         readyToReveal.value = true;
+        framingChanged = true;
       }
     }
-    if (ambientVisible.value && (framing.value || observation?.top === 0)) {
-      const { top, bottom } = picture.value;
-      edgeColors.value = sampleVideoEdgeColors(frame, top, bottom);
-    }
     if (!needsFrameSamples()) context = undefined;
+    if (!ambientVisible.value || (!ambientDue && !framingChanged)) return;
+
+    // 裁边尚未确认时，暂用最近的边界估计取色，避免从黑边取色。
+    const top = framing.value ? picture.value.top : (provisionalFraming?.top ?? 0) / SAMPLE_HEIGHT;
+    const bottom = framing.value
+      ? picture.value.bottom
+      : (provisionalFraming?.bottom ?? 0) / SAMPLE_HEIGHT;
+    const colors = sampleVideoEdgeColors(frame, top, bottom);
+    const previous = ambientLighting.value?.colors;
+    if (refreshGlow || framingChanged || !previous) {
+      ambientLighting.value = { colors, transitionMs: 0 };
+      return;
+    }
+
+    let change = 0;
+    for (const edge of ["top", "bottom"] as const) {
+      for (const zone of ["left", "center", "right"] as const) {
+        const [r, g, b] = colors[edge][zone];
+        const [oldR, oldG, oldB] = previous[edge][zone];
+        change = Math.max(change, Math.abs(r - oldR), Math.abs(g - oldG), Math.abs(b - oldB));
+      }
+    }
+    if (change >= 3) ambientLighting.value = { colors, transitionMs: change >= 36 ? 80 : 160 };
   };
 
   watch(
     [element, active, playing, ambientVisible],
     ([video, onScreen, isPlaying], _, onCleanup) => {
-      if (!video || !onScreen || !needsFrameSamples()) return;
-      if (!isPlaying) {
-        const updatePausedFrame = () => sample(video, video.currentTime);
-        updatePausedFrame();
-        video.addEventListener("seeked", updatePausedFrame);
-        onCleanup(() => video.removeEventListener("seeked", updatePausedFrame));
+      if (!video || !onScreen || !needsFrameSamples()) {
+        context = undefined;
         return;
       }
 
+      let nextFramingAt = 0;
+      let nextAmbientAt = 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let frame: number | undefined;
-      const scheduleSample = (): void => {
-        if (!needsFrameSamples()) return;
-        const retryingFraming = !framing.value && framesChecked >= RECENT_FRAME_LIMIT;
-        const delay = retryingFraming ? RETRY_SAMPLE_INTERVAL_MS : SAMPLE_INTERVAL_MS;
-        timer = setTimeout(readFrame, readyToReveal.value ? delay : INITIAL_SAMPLE_INTERVAL_MS);
-      };
-      const readFrame = (): void => {
-        if (!readyToReveal.value) {
-          // 首帧尚未显示时直接读取已解码的画面，不等待合成器提交。
-          sample(video, video.currentTime);
-          scheduleSample();
-          return;
+      const readFrame = (now: number, mediaTime: number, refreshGlow = false): void => {
+        const framingDue = !framing.value && now >= nextFramingAt;
+        const ambientDue = ambientVisible.value && (refreshGlow || now >= nextAmbientAt);
+        sample(video, mediaTime, framingDue, ambientDue, refreshGlow);
+        if (ambientDue) nextAmbientAt = now + AMBIENT_SAMPLE_INTERVAL_MS;
+        if (framingDue) {
+          const interval =
+            framesChecked >= RECENT_FRAME_LIMIT
+              ? FRAMING_RETRY_INTERVAL_MS
+              : FRAMING_SAMPLE_INTERVAL_MS;
+          nextFramingAt = now + (readyToReveal.value ? interval : INITIAL_FRAMING_INTERVAL_MS);
         }
-        frame = video.requestVideoFrameCallback((_, { mediaTime }) => {
-          sample(video, mediaTime);
-          scheduleSample();
-        });
       };
-      readFrame();
+      const scheduleSample = (): void => {
+        if (!isPlaying || !needsFrameSamples()) return;
+        const nextAt = Math.min(
+          framing.value ? Infinity : nextFramingAt,
+          ambientVisible.value ? nextAmbientAt : Infinity,
+        );
+        timer = setTimeout(
+          () => {
+            if (!readyToReveal.value) {
+              // 首帧尚未显示时直接读取已解码的画面，不等待合成器提交。
+              readFrame(performance.now(), video.currentTime);
+              scheduleSample();
+              return;
+            }
+            frame = video.requestVideoFrameCallback((now, { mediaTime }) => {
+              frame = undefined;
+              readFrame(now, mediaTime);
+              scheduleSample();
+            });
+          },
+          Math.max(0, nextAt - performance.now()),
+        );
+      };
+
+      const refreshFrame = () => readFrame(performance.now(), video.currentTime, true);
+      refreshFrame();
+      scheduleSample();
+      video.addEventListener("loadeddata", refreshFrame);
+      video.addEventListener("seeked", refreshFrame);
       onCleanup(() => {
         clearTimeout(timer);
         if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+        video.removeEventListener("loadeddata", refreshFrame);
+        video.removeEventListener("seeked", refreshFrame);
       });
     },
     { flush: "post" },
@@ -196,5 +251,5 @@ export const useCompanionVideoFraming = (
     };
   });
 
-  return { edgeColors, framing, framingStyle, readyToReveal, updateSourceAspect };
+  return { ambientLighting, framing, framingStyle, readyToReveal, updateSourceAspect };
 };

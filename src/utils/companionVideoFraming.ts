@@ -9,6 +9,7 @@ export interface VideoFramingSample {
 }
 
 type FramePixels = Pick<ImageData, "data" | "width" | "height">;
+type EdgeColor = [red: number, green: number, blue: number];
 
 /** 检查上下边界，证据不足时返回空值，画面延伸到边缘时返回零裁边。 */
 export const inspectVideoFraming = ({
@@ -98,7 +99,7 @@ export const sampleVideoEdgeColors = (
   const leftEnd = Math.round(width / 3);
   const rightStart = width - leftEnd;
 
-  const color = (startY: number, startX: number, endX: number): string => {
+  const color = (startY: number, startX: number, endX: number): EdgeColor => {
     let red = 0;
     let green = 0;
     let blue = 0;
@@ -117,11 +118,11 @@ export const sampleVideoEdgeColors = (
       }
     }
     const average = (red + green + blue) / (3 * totalWeight);
-    const channels = [red, green, blue].map((sum) =>
+    const [r, g, b] = [red, green, blue].map((sum) =>
       Math.max(0, average + (sum / totalWeight - average) * 1.18),
     );
-    const gain = Math.min(0.64, 152 / Math.max(1, ...channels));
-    return `rgb(${channels.map((channel) => Math.round(channel * gain)).join(" ")})`;
+    const gain = Math.min(0.64, 152 / Math.max(1, r, g, b));
+    return [Math.round(r * gain), Math.round(g * gain), Math.round(b * gain)];
   };
 
   const edge = (startY: number) => ({
