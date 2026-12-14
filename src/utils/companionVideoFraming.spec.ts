@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   confirmVideoFraming,
   inspectVideoFraming,
+  medianVideoEdgeColors,
   sampleVideoEdgeColors,
   type VideoLetterbox,
 } from "./companionVideoFraming";
@@ -102,4 +103,14 @@ it("keeps cyan and gold in their own regions and caps bright whites", () => {
     center: [152, 152, 152],
     right: [152, 76, 0],
   });
+});
+
+it("ignores an isolated flash and follows a sustained change in scene colors", () => {
+  const night = sampleVideoEdgeColors(frame(() => [15, 35, 95]), 0, 0);
+  const amber = sampleVideoEdgeColors(frame(() => [230, 110, 22]), 0, 0);
+  const flash = sampleVideoEdgeColors(frame(() => 255), 0, 0);
+
+  expect(medianVideoEdgeColors(night, night, flash)).toEqual(night);
+  expect(medianVideoEdgeColors(night, flash, night)).toEqual(night);
+  expect(medianVideoEdgeColors(night, amber, amber)).toEqual(amber);
 });

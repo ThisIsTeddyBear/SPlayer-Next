@@ -25,7 +25,7 @@ const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
 const viewport = ref<HTMLDivElement | null>(null);
 const visible = ref(false);
-const { ambientLighting, framing, framingStyle, readyToReveal, updateSourceAspect } =
+const { ambientColors, framing, framingStyle, readyToReveal, updateSourceAspect } =
   useCompanionVideoFraming(
     element,
     viewport,
@@ -224,9 +224,9 @@ onBeforeUnmount(() => element.value?.pause());
     :class="{ 'video-viewport-visible': visible && readyToReveal }"
     :style="framingStyle"
   >
-    <template v-if="ambientLighting">
+    <template v-if="ambientColors">
       <div
-        v-for="(colors, edge) in ambientLighting.colors"
+        v-for="(colors, edge) in ambientColors"
         :key="edge"
         class="video-ambient absolute inset-x-0"
         :class="`video-ambient-${edge}`"
@@ -234,7 +234,6 @@ onBeforeUnmount(() => element.value?.pause());
           '--companion-glow-left': `rgb(${colors.left.join(' ')})`,
           '--companion-glow-center': `rgb(${colors.center.join(' ')})`,
           '--companion-glow-right': `rgb(${colors.right.join(' ')})`,
-          '--companion-glow-duration': `${ambientLighting.transitionMs}ms`,
         }"
         aria-hidden="true"
       />
@@ -305,9 +304,9 @@ onBeforeUnmount(() => element.value?.pause());
     transparent
   );
   transition:
-    --companion-glow-left var(--companion-glow-duration) ease-out,
-    --companion-glow-center var(--companion-glow-duration) ease-out,
-    --companion-glow-right var(--companion-glow-duration) ease-out;
+    --companion-glow-left 380ms ease-out,
+    --companion-glow-center 380ms ease-out,
+    --companion-glow-right 380ms ease-out;
 }
 
 .video-ambient-top {

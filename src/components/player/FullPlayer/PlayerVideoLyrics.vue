@@ -151,17 +151,13 @@ defineExpose({ setCurrentTime, freeze, resume });
 @media (prefers-reduced-motion: no-preference) {
   .video-caption :deep(.lp-line.active:not(.lp-line.active ~ .lp-line.active) > .lp-content > *),
   .video-caption :deep(.amll-compact-active > .amll-compact-line > *) {
-    animation: video-caption-settle 100ms cubic-bezier(0.2, 0.75, 0.25, 1);
+    animation: video-caption-fade-in 260ms ease-out;
   }
 }
 
-@keyframes video-caption-settle {
+@keyframes video-caption-fade-in {
   from {
-    translate: 0 4px;
-  }
-
-  to {
-    translate: 0 0;
+    opacity: 0;
   }
 }
 </style>

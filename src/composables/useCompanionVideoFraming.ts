@@ -1,9 +1,11 @@
 import type { Ref } from "vue";
 import type { CompanionVideoFraming } from "@shared/types/companionVideo";
+import { createVideoAmbientFilter } from "@/utils/companionVideoAmbient";
 import {
   confirmVideoFraming,
   inspectVideoFraming,
   sampleVideoEdgeColors,
+  type VideoEdgeColors,
   type VideoFramingSample,
   type VideoLetterbox,
 } from "@/utils/companionVideoFraming";
@@ -20,11 +22,6 @@ const FRAMING_SAMPLE_INTERVAL_MS = 650;
 const FRAMING_RETRY_INTERVAL_MS = 2_000;
 const RECENT_FRAME_LIMIT = 12;
 
-interface AmbientLighting {
-  colors: ReturnType<typeof sampleVideoEdgeColors>;
-  transitionMs: number;
-}
-
 /** 视频可见时按不同频率检测取景和更新环境光。 */
 export const useCompanionVideoFraming = (
   element: Ref<HTMLVideoElement | null>,
@@ -35,7 +32,7 @@ export const useCompanionVideoFraming = (
 ) => {
   const sourceAspect = ref(16 / 9);
   const framing = shallowRef(initialFraming);
-  const ambientLighting = shallowRef<AmbientLighting>();
+  const ambientColors = shallowRef<VideoEdgeColors>();
   const readyToReveal = ref(initialFraming !== undefined);
   const { width, height } = useElementSize(viewport);
   const reducedMotion = usePreferredReducedMotion();
@@ -54,6 +51,7 @@ export const useCompanionVideoFraming = (
       height.value - width.value / picture.value.aspect >= 4,
   );
   const recentFrames: VideoFramingSample[] = [];
+  const filterAmbientColors = createVideoAmbientFilter();
   let provisionalFraming: VideoLetterbox | undefined;
   let framesChecked = 0;
   let context: CanvasRenderingContext2D | null | undefined;
@@ -105,7 +103,7 @@ export const useCompanionVideoFraming = (
     if (!context) {
       samplingFailed = true;
       readyToReveal.value = true;
-      ambientLighting.value = undefined;
+      ambientColors.value = undefined;
       return;
     }
     if (context.canvas.width !== sampleWidth || context.canvas.height !== sampleHeight) {
@@ -122,7 +120,7 @@ export const useCompanionVideoFraming = (
       if (error instanceof DOMException && error.name === "InvalidStateError") return;
       samplingFailed = true;
       readyToReveal.value = true;
-      ambientLighting.value = undefined;
+      ambientColors.value = undefined;
       context = undefined;
       console.warn("[companion video] Could not sample video frames", error);
       return;
@@ -153,27 +151,16 @@ export const useCompanionVideoFraming = (
     const bottom = framing.value
       ? picture.value.bottom
       : (provisionalFraming?.bottom ?? 0) / SAMPLE_HEIGHT;
-    const colors = sampleVideoEdgeColors(frame, top, bottom);
-    const previous = ambientLighting.value?.colors;
-    if (refreshGlow || framingChanged || !previous) {
-      ambientLighting.value = { colors, transitionMs: 0 };
-      return;
-    }
-
-    let change = 0;
-    for (const edge of ["top", "bottom"] as const) {
-      for (const zone of ["left", "center", "right"] as const) {
-        const [r, g, b] = colors[edge][zone];
-        const [oldR, oldG, oldB] = previous[edge][zone];
-        change = Math.max(change, Math.abs(r - oldR), Math.abs(g - oldG), Math.abs(b - oldB));
-      }
-    }
-    if (change >= 3) ambientLighting.value = { colors, transitionMs: change >= 36 ? 80 : 160 };
+    ambientColors.value = filterAmbientColors(
+      sampleVideoEdgeColors(frame, top, bottom),
+      mediaTime * 1000,
+      refreshGlow || framingChanged,
+    );
   };
 
   watch(
     [element, active, playing, ambientVisible],
-    ([video, onScreen, isPlaying], _, onCleanup) => {
+    ([video, onScreen, isPlaying, showAmbient], previous, onCleanup) => {
       if (!video || !onScreen || !needsFrameSamples()) {
         context = undefined;
         return;
@@ -221,7 +208,8 @@ export const useCompanionVideoFraming = (
       };
 
       const refreshFrame = () => readFrame(performance.now(), video.currentTime, true);
-      refreshFrame();
+      const entered = previous?.[0] !== video || !previous?.[1] || (showAmbient && !previous?.[3]);
+      readFrame(performance.now(), video.currentTime, entered);
       scheduleSample();
       video.addEventListener("loadeddata", refreshFrame);
       video.addEventListener("seeked", refreshFrame);
@@ -251,5 +239,5 @@ export const useCompanionVideoFraming = (
     };
   });
 
-  return { ambientLighting, framing, framingStyle, readyToReveal, updateSourceAspect };
+  return { ambientColors, framing, framingStyle, readyToReveal, updateSourceAspect };
 };
