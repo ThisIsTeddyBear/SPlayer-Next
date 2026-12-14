@@ -39,7 +39,7 @@ export const registerCacheScheme = (): void => {
     },
     {
       scheme: COMPANION_VIDEO_SCHEME,
-      privileges: { standard: true, secure: true, stream: true },
+      privileges: { standard: true, secure: true, corsEnabled: true, stream: true },
     },
   ]);
 };

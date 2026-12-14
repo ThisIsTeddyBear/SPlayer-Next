@@ -5,6 +5,7 @@ import type {
   CompanionVideoSegment,
 } from "@shared/types/companionVideo";
 import { inferCompanionVideoContinuations } from "@shared/utils/companionVideoTimeline";
+import { useCompanionVideoFraming } from "@/composables/useCompanionVideoFraming";
 import { isSeeking } from "@/core/player";
 import { getCurrentTime } from "@/services/playback";
 import { useStatusStore } from "@/stores/status";
@@ -21,6 +22,11 @@ const status = useStatusStore();
 const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
 const visible = ref(false);
+const { framingStyle, updateSourceAspect } = useCompanionVideoFraming(
+  element,
+  computed(() => visible.value && visibility.value === "visible"),
+  computed(() => status.isPlaying),
+);
 const videoDurationMs = ref(0);
 const continuations = computed(() =>
   inferCompanionVideoContinuations(props.video.segments, status.duration, videoDurationMs.value),
@@ -189,6 +195,7 @@ watch(
 const onDurationChange = (): void => {
   const duration = element.value?.duration ?? 0;
   videoDurationMs.value = Number.isFinite(duration) ? Math.floor(duration * 1000) : 0;
+  updateSourceAspect();
   syncVideo();
 };
 watch(continuations, (ranges) => emit("continuationsChange", ranges), { immediate: true });
@@ -196,27 +203,44 @@ onBeforeUnmount(() => element.value?.pause());
 </script>
 
 <template>
-  <video
-    ref="element"
-    :src="video.url"
-    class="video-picture pointer-events-none absolute inset-0 size-full bg-black object-contain"
-    :class="{ 'video-picture-visible': visible }"
-    muted
-    playsinline
-    preload="metadata"
-    @durationchange="onDurationChange"
-    @loadedmetadata="onDurationChange"
-    @loadeddata="syncVideo"
-    @canplay="syncVideo"
-    @seeked="syncVideo"
-    @error="$emit('error')"
-  />
+  <div class="video-viewport pointer-events-none absolute inset-0 overflow-hidden">
+    <video
+      ref="element"
+      crossorigin="anonymous"
+      :src="video.url"
+      class="video-picture absolute top-1/2 left-1/2 bg-black"
+      :class="{ 'video-picture-visible': visible }"
+      :style="framingStyle"
+      muted
+      playsinline
+      preload="metadata"
+      @durationchange="onDurationChange"
+      @loadedmetadata="onDurationChange"
+      @resize="updateSourceAspect"
+      @loadeddata="syncVideo"
+      @canplay="syncVideo"
+      @seeked="syncVideo"
+      @error="$emit('error')"
+    />
+  </div>
 </template>
 
 <style scoped>
+.video-viewport {
+  container-type: size;
+}
+
 .video-picture {
+  width: max(100cqw, calc(100cqh * var(--source-aspect) / var(--picture-height)));
+  height: max(calc(100cqw / var(--source-aspect)), calc(100cqh / var(--picture-height)));
+  max-width: none;
+  transform: translate(-50%, calc(-1 * var(--picture-center)));
   opacity: 0;
-  transition: opacity 220ms ease-in-out;
+  transition:
+    opacity 220ms ease-in-out,
+    width 240ms ease-out,
+    height 240ms ease-out,
+    transform 240ms ease-out;
 }
 
 .video-picture-visible {

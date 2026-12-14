@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { is } from "@electron-toolkit/utils";
 import {
   COMPANION_VIDEO_SCHEME,
   type CompanionVideo,
@@ -161,6 +162,13 @@ export const serveCompanionVideo = async (request: Request): Promise<Response> =
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(null, { status: 405 });
   }
+  const origin = request.headers.get("origin");
+  const devUrl = is.dev && process.env["ELECTRON_RENDERER_URL"];
+  const localOrigin = origin === "file://" ? origin : "null";
+  const rendererOrigin = devUrl ? new URL(devUrl).origin : localOrigin;
+  if (origin !== null && origin !== rendererOrigin) {
+    return new Response(null, { status: 403 });
+  }
 
   const file = await open(current.path, "r").catch(() => null);
   if (!file) return new Response(null, { status: 404 });
@@ -185,6 +193,7 @@ export const serveCompanionVideo = async (request: Request): Promise<Response> =
   const [start, end] = range;
   const headers = new Headers({
     "Accept-Ranges": "bytes",
+    "Access-Control-Allow-Origin": rendererOrigin,
     "Cache-Control": "no-store",
     "Content-Length": String(end - start + 1),
     "Content-Type": current.contentType,
