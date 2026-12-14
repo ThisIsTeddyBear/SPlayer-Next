@@ -14,10 +14,12 @@ const line = (words: LyricWord[]): LyricLine => ({
 
 it("keeps a complete line and fragments that share its timing static", () => {
   const text = { word: "Full line", startTime: 1_000, endTime: 3_000 };
+  const fragments = [
+    { ...text, word: "Full " },
+    { ...text, word: "line" },
+  ];
   expect(hasLyricWordTiming(line([text]))).toBe(false);
-  expect(hasLyricWordTiming(line([{ ...text, word: "Full " }, { ...text, word: "line" }]))).toBe(
-    false,
-  );
+  expect(hasLyricWordTiming(line(fragments))).toBe(false);
 });
 
 it("uses a sweep only for independent word or syllable timestamps", () => {

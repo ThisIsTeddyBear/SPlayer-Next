@@ -17,9 +17,14 @@ const MAX_OFFSET_CHANGE_MS = 240;
 const MIN_BRIDGE_RATE = 0.96;
 const MAX_BRIDGE_RATE = 1.04;
 
+interface MatchHit {
+  segment: CompanionVideoSegment;
+  longestMatchMs: number;
+}
+
 interface MatchGroup {
   segment: CompanionVideoSegment;
-  hits: CompanionVideoSegment[];
+  hits: MatchHit[];
 }
 
 const duration = (segment: CompanionVideoSegment): number =>
@@ -33,21 +38,20 @@ const sameOffset = (first: CompanionVideoSegment, second: CompanionVideoSegment)
   OFFSET_TOLERANCE_MS;
 
 /** 短片段必须沿同一时间偏移互相印证，且不能占用另一处长匹配的画面。 */
-const findSupportedGroups = (
-  groups: readonly MatchGroup[],
+const findSupportedHits = (
+  hits: readonly MatchHit[],
   anchor: CompanionVideoSegment | undefined,
   boundary: CompanionVideoSegment | undefined,
   forward: boolean,
-): MatchGroup[] => {
+): MatchHit[] => {
   if (!anchor) return [];
 
-  const supported: MatchGroup[] = [];
+  const supported: MatchHit[] = [];
   let previous = anchor;
   let matchedMs = 0;
-  let hitCount = 0;
   let confirmedCount = 0;
-  for (const group of groups) {
-    const { segment, hits } = group;
+  for (const hit of hits) {
+    const { segment, longestMatchMs } = hit;
     const earlier = forward ? previous : segment;
     const later = forward ? segment : previous;
     const gap = later.audioStartMs - earlier.audioEndMs;
@@ -69,17 +73,14 @@ const findSupportedGroups = (
       break;
     }
 
-    supported.push(group);
-    matchedMs += hits.reduce((sum, hit) => sum + duration(hit), 0);
-    hitCount += hits.length;
+    supported.push(hit);
+    matchedMs += duration(segment);
     const extensionMs = forward
       ? segment.audioEndMs - anchor.audioEndMs
       : anchor.audioStartMs - segment.audioStartMs;
-    const corroborated = hitCount >= 2 && matchedMs >= MIN_ANCHORED_MATCH_MS;
+    const corroborated = supported.length >= 2 && matchedMs >= MIN_ANCHORED_MATCH_MS;
     const nearbyHit =
-      supported.length === 1 &&
-      gap <= MAX_NEARBY_GAP_MS &&
-      hits.some((hit) => duration(hit) >= MIN_NEARBY_HIT_MS);
+      supported.length === 1 && gap <= MAX_NEARBY_GAP_MS && longestMatchMs >= MIN_NEARBY_HIT_MS;
     if ((corroborated || nearbyHit) && matchedMs >= extensionMs * MIN_ANCHORED_COVERAGE) {
       confirmedCount = supported.length;
     }
@@ -102,42 +103,50 @@ export const buildCompanionVideoTimeline = (
   for (const match of matches) {
     const previous = groups.at(-1);
     const lastHit = previous?.hits.at(-1);
+    const matchMs = duration(match);
     if (
       previous &&
       lastHit &&
       match.audioStartMs - previous.segment.audioEndMs <= MAX_GAP_MS &&
       sameOffset(previous.segment, match) &&
-      sameOffset(lastHit, match)
+      sameOffset(lastHit.segment, match)
     ) {
       previous.segment.audioEndMs = Math.max(previous.segment.audioEndMs, match.audioEndMs);
-      if (match.audioStartMs <= lastHit.audioEndMs) {
-        lastHit.audioEndMs = Math.max(lastHit.audioEndMs, match.audioEndMs);
+      if (match.audioStartMs <= lastHit.segment.audioEndMs) {
+        // 重叠命中只累计一次覆盖，单次匹配的长度仍按原始证据计算。
+        lastHit.segment.audioEndMs = Math.max(lastHit.segment.audioEndMs, match.audioEndMs);
+        lastHit.longestMatchMs = Math.max(lastHit.longestMatchMs, matchMs);
       } else {
-        previous.hits.push({ ...match });
+        previous.hits.push({ segment: { ...match }, longestMatchMs: matchMs });
       }
       continue;
     }
 
-    groups.push({ segment: { ...match }, hits: [{ ...match }] });
+    groups.push({
+      segment: { ...match },
+      hits: [{ segment: { ...match }, longestMatchMs: matchMs }],
+    });
   }
 
   const anchorIndexes = groups.flatMap(({ hits }, index) =>
-    hits.some((hit) => duration(hit) >= COMPANION_VIDEO_MIN_SEGMENT_MS) ? [index] : [],
+    hits.some(({ longestMatchMs }) => longestMatchMs >= COMPANION_VIDEO_MIN_SEGMENT_MS)
+      ? [index]
+      : [],
   );
   if (!anchorIndexes.length) return [];
 
   const timeline: CompanionVideoSegment[] = [];
   let previousIndex = -1;
   for (const index of [...anchorIndexes, groups.length]) {
-    const shortGroups = groups.slice(previousIndex + 1, index);
+    const shortHits = groups.slice(previousIndex + 1, index).flatMap(({ hits }) => hits);
     const previous = groups[previousIndex]?.segment;
     const next = groups[index]?.segment;
     const supported = new Set([
-      ...findSupportedGroups(shortGroups, previous, next, true),
-      ...findSupportedGroups([...shortGroups].reverse(), next, previous, false),
+      ...findSupportedHits(shortHits, previous, next, true),
+      ...findSupportedHits([...shortHits].reverse(), next, previous, false),
     ]);
-    const candidates = shortGroups.filter((group) => supported.has(group));
-    for (const [candidateIndex, { segment, hits }] of candidates.entries()) {
+    const candidates = shortHits.filter((hit) => supported.has(hit));
+    for (const [candidateIndex, { segment }] of candidates.entries()) {
       const before = candidates[candidateIndex - 1]?.segment;
       const after = candidates[candidateIndex + 1]?.segment;
       if (
@@ -148,7 +157,7 @@ export const buildCompanionVideoTimeline = (
       ) {
         continue;
       }
-      timeline.push(...hits);
+      timeline.push(segment);
     }
     if (next) timeline.push(next);
     previousIndex = index;

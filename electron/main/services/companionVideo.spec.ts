@@ -108,7 +108,7 @@ it("rematches an older timeline without discarding its saved framing", async () 
   const { cacheCompanionVideoFraming } = await import("./companionVideo");
   const framing = { top: 0.125, bottom: 0.125 };
   await cacheCompanionVideoFraming(initial?.url, framing);
-  database.exec("UPDATE companion_video_cache SET algorithm_version = 1");
+  database.exec("UPDATE companion_video_cache SET algorithm_version = 2");
 
   const rebuilt = await prepare();
   expect(matchCompanionVideo).toHaveBeenCalledTimes(2);

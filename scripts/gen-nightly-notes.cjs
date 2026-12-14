@@ -16,7 +16,8 @@ const prevSha = process.env.PREV_COMMIT_SHA;
 let commits = "";
 try {
   if (prevSha && /^[0-9a-fA-F]+$/.test(prevSha)) {
-    commits = execFileSync("git", ["log", `${prevSha}..HEAD`, format], { encoding: "utf-8" }).trim();
+    const range = `${prevSha}..HEAD`;
+    commits = execFileSync("git", ["log", range, format], { encoding: "utf-8" }).trim();
   }
 } catch {
   // Silently fallback if prevSha is not locally available or invalid format

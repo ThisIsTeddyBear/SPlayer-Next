@@ -62,7 +62,8 @@ describe("confirmVideoFraming", () => {
     const bars = { top: 14, bottom: 14 };
     expect(confirmVideoFraming(samples(opening), 120)).toBeNull();
     expect(confirmVideoFraming(samples([...opening.slice(2), bars, bars]), 120)).toBeNull();
-    expect(confirmVideoFraming(samples([...opening.slice(3), bars, bars, bars]), 120)).toEqual(bars);
+    const observations = samples([...opening.slice(3), bars, bars, bars]);
+    expect(confirmVideoFraming(observations, 120)).toEqual(bars);
   });
 
   it("does not lock a brief full-frame intro before later letterboxing", () => {

@@ -1,9 +1,7 @@
 import { defineConfig, type DefaultTheme } from "vitepress";
 import { PROJECT_REPOSITORY_URL } from "../../shared/constants/project";
 
-const socialLinks: DefaultTheme.SocialLink[] = [
-  { icon: "github", link: PROJECT_REPOSITORY_URL },
-];
+const socialLinks: DefaultTheme.SocialLink[] = [{ icon: "github", link: PROJECT_REPOSITORY_URL }];
 
 const themeConfig: DefaultTheme.Config = {
   nav: [

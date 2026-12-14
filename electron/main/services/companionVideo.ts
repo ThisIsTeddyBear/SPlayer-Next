@@ -24,20 +24,27 @@ import {
   isCurrentPlaybackLoad,
 } from "./playbackTimeline";
 
-interface PreparedVideo {
-  generation: number;
-  cacheGeneration: number;
+interface CompanionVideoFile {
   path: string;
   contentType: string;
+}
+
+interface PreparedVideo extends CompanionVideoFile {
+  generation: number;
+  cacheGeneration: number;
   videoKey: string;
   videoVersion: string;
   url: string;
 }
 
+interface PendingMatch {
+  generation: number;
+  refresh: boolean;
+  promise: Promise<CompanionVideo | null>;
+}
+
 let prepared: PreparedVideo | undefined;
-let pending:
-  | { generation: number; refresh: boolean; promise: Promise<CompanionVideo | null> }
-  | undefined;
+let pending: PendingMatch | undefined;
 
 /** 同时检查文件身份和修改时间，替换文件或保留 mtime 的编辑也会使缓存失效。 */
 const fileVersion = ({ dev, ino, size, mtimeMs, ctimeMs }: Stats): string =>
@@ -49,9 +56,7 @@ const videoTypes = {
   ".webm": "video/webm",
 };
 
-const findVideo = async (
-  audioPath: string,
-): Promise<{ path: string; contentType: string } | undefined> => {
+const findVideo = async (audioPath: string): Promise<CompanionVideoFile | undefined> => {
   if (!path.isAbsolute(audioPath)) return undefined;
   const { dir, name } = path.parse(audioPath);
   const entries = await readdir(dir, { withFileTypes: true });
