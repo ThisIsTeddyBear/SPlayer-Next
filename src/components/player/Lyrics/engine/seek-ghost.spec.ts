@@ -110,6 +110,31 @@ describe("LyricRenderer layout after seek", () => {
     );
   });
 
+  it("anchors the incoming line immediately when line transitions are disabled", () => {
+    const container = createContainer();
+    const renderer = new LyricRenderer(container, {
+      alignPosition: 0.5,
+      animateLineTransitions: false,
+      enableScrollPreroll: false,
+      playing: true,
+    });
+    const anchor = `translateY(${(VIEW_HEIGHT / 2 - LINE_HEIGHT / 2).toFixed(1)}px)`;
+
+    renderer.setCurrentTime(1500);
+    renderer.setLyrics(makeLines(2));
+    stepFrame();
+    const firstLine = container.querySelector<HTMLElement>(".lp-line.active");
+    expect(firstLine?.style.transform).toContain(anchor);
+
+    renderer.setCurrentTime(3000);
+    stepFrame();
+    const nextLine = container.querySelector<HTMLElement>(".lp-line.active");
+    expect(nextLine?.textContent).toContain("word1a");
+    expect(nextLine?.style.transform).toContain(anchor);
+    renderer.dispose();
+    container.remove();
+  });
+
   it("no overlap after fast long-distance forward scrub", () => {
     const container = createContainer();
     const renderer = new LyricRenderer(container, { playing: true });

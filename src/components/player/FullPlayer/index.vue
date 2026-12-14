@@ -563,7 +563,6 @@ const toggleLyric = (): void => {
           class="video-lyrics"
           :style="{ ...lyricTypography, '--video-lyric-font-size': lyricFontSize }"
           :use-amll="useAmlLyrics"
-          :spring-config="springConfig"
         />
         <!-- 底栏 -->
         <div

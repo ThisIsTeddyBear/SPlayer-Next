@@ -7,9 +7,8 @@ import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import Lyrics from "@/components/player/Lyrics/index.vue";
 import AMLLLyrics from "@/components/player/Lyrics/AMLLLyrics.vue";
-import type { SpringParams } from "@/components/player/Lyrics/engine/spring";
 
-const props = defineProps<{ useAmll: boolean; springConfig: Partial<SpringParams> }>();
+const props = defineProps<{ useAmll: boolean }>();
 
 const media = useMediaStore();
 const settings = useSettingsStore();
@@ -62,7 +61,6 @@ defineExpose({ setCurrentTime, freeze, resume });
       :align-position="0.62"
       :word-fade-width="settings.lyric.wordFadeWidth"
       :hide-passed-lines="settings.lyric.hidePassedLines"
-      :enable-blur="settings.lyric.enableBlur"
       :show-word-romanization="false"
     />
     <Lyrics
@@ -74,10 +72,10 @@ defineExpose({ setCurrentTime, freeze, resume });
       :playing="status.isPlaying"
       :align-position="0.62"
       :word-fade-width="settings.lyric.wordFadeWidth"
-      :spring-config="springConfig"
       :inactive-alpha="settings.lyric.inactiveAlpha"
       :hide-passed-lines="settings.lyric.hidePassedLines"
-      :enable-blur="settings.lyric.enableBlur"
+      :animate-line-transitions="false"
+      :enable-scroll-preroll="false"
       :enable-word-highlight="settings.lyric.enableWordHighlight"
       :enable-float-animation="settings.lyric.enableFloatAnimation"
       :enable-emphasize-effect="settings.lyric.enableEmphasizeEffect"
@@ -128,6 +126,13 @@ defineExpose({ setCurrentTime, freeze, resume });
   margin-block: 0;
 }
 
+.video-caption :deep(.lp-sub),
+.video-caption :deep(.amll-compact-group),
+.video-caption :deep(.amll-compact-line),
+.video-caption :deep(.amll-compact-line > *) {
+  transition: none;
+}
+
 .video-caption :deep(.amll-compact-group) {
   align-items: center;
   padding-block: 0;
@@ -141,5 +146,18 @@ defineExpose({ setCurrentTime, freeze, resume });
 .video-caption :deep(.lp-main),
 .video-caption :deep(.amll-compact-line *) {
   pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .video-caption :deep(.lp-line.active:not(.lp-line.active ~ .lp-line.active) > .lp-content > *),
+  .video-caption :deep(.amll-compact-active > .amll-compact-line > *) {
+    animation: video-caption-fade-in 120ms ease-out;
+  }
+}
+
+@keyframes video-caption-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 </style>

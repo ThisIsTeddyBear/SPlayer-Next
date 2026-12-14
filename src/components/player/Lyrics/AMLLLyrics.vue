@@ -209,7 +209,7 @@ const syncPlayerOptions = (player = playerRef.value): void => {
   player.setHidePassedLines(props.hidePassedLines);
   player.setEnableBlur(props.enableBlur);
 
-  const useSpring = settings.lyric.useAMSpring;
+  const useSpring = settings.lyric.useAMSpring && !props.compactCaption;
   player.setEnableSpring(useSpring);
   player.setEnableScale(useSpring);
   player.setLinePosYSpringParams({

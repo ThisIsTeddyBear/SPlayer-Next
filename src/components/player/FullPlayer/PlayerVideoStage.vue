@@ -22,7 +22,7 @@ const onSectionChange = (active: boolean): void => {
 </script>
 
 <template>
-  <div class="absolute inset-0 overflow-hidden bg-[#060709]">
+  <div class="absolute inset-0 isolate overflow-hidden bg-[#060709]">
     <div class="video-cover-stage absolute inset-0 grid place-items-center">
       <PlayerCover
         :animate="false"

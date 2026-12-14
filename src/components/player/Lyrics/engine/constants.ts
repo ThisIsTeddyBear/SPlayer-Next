@@ -33,6 +33,8 @@ export const DEFAULTS = {
   enableFloatAnimation: false,
   /** Whether to enable line scaling (inactive lines scaled down slightly) */
   enableScale: true,
+  /** 是否由引擎播放整行的入场和切换动效。 */
+  animateLineTransitions: true,
   /** Whether to enable long syllable emphasis (scale + glow + sine float) */
   enableEmphasizeEffect: false,
   /** Minimum duration threshold for long syllable emphasis in ms */
@@ -87,6 +89,8 @@ export interface RendererConfig {
   enableFloatAnimation: boolean;
   /** Whether to enable line scaling */
   enableScale: boolean;
+  /** 是否由引擎播放整行的入场和切换动效。 */
+  animateLineTransitions: boolean;
   /** Whether to enable long syllable emphasis */
   enableEmphasizeEffect: boolean;
   /** Minimum duration threshold for long syllable emphasis in ms */

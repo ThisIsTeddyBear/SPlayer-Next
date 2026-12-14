@@ -81,6 +81,7 @@ export class LyricRenderer {
 
   /** Skipped once entrance animation settles */
   private entranceComplete = true;
+  private animateLineTransitions = DEFAULTS.animateLineTransitions;
 
   /** User manual scroll offset in px */
   private userScrollOffset = 0;
@@ -413,7 +414,7 @@ export class LyricRenderer {
     this.passValues = new Float64Array(lineCount).fill(1);
     this.cachedPassKeys = new Array(lineCount).fill("");
 
-    this.entranceComplete = false;
+    this.entranceComplete = !this.animateLineTransitions;
 
     // Build DOM elements
     const built = buildLineElements(this.lines, {
@@ -456,7 +457,7 @@ export class LyricRenderer {
     // Initial layout and entrance animation
     this.handleSeek(seekTime);
     this.calculateLayout(true);
-    this.playEntranceAnimation(this.containerHeight * 0.6);
+    if (this.animateLineTransitions) this.playEntranceAnimation(this.containerHeight * 0.6);
     this.needsFullSync = true;
   };
 
@@ -501,6 +502,14 @@ export class LyricRenderer {
    */
   private applyConfig = (config: Partial<RendererConfig>) => {
     let layoutDirty = false;
+    if (
+      config.animateLineTransitions != null &&
+      config.animateLineTransitions !== this.animateLineTransitions
+    ) {
+      this.animateLineTransitions = config.animateLineTransitions;
+      this.entranceComplete = true;
+      layoutDirty = true;
+    }
     if (config.alignPosition != null && config.alignPosition !== this.alignPosition) {
       this.alignPosition = config.alignPosition;
       layoutDirty = true;
@@ -854,6 +863,7 @@ export class LyricRenderer {
    * @param noCascade - Whether to skip cascading delay
    */
   private calculateLayout = (syncImmediate: boolean, noCascade = false) => {
+    const snapPosition = syncImmediate || !this.animateLineTransitions;
     const viewHeight = this.containerHeight;
     const viewWidth = this.containerWidth;
     const currentTime = this.lastProcessedTime;
@@ -886,7 +896,7 @@ export class LyricRenderer {
     }
 
     let cascadeDelay = 0;
-    let baseDelay = syncImmediate || noCascade ? 0 : 50;
+    let baseDelay = snapPosition || noCascade ? 0 : 50;
     let dotsInserted = false;
     let pendingBgIdx = -1;
     let pendingBgY = 0;
@@ -930,7 +940,7 @@ export class LyricRenderer {
         advance = bgSpace + (this.lineHeights[i] || 40);
       }
 
-      if (syncImmediate) {
+      if (snapPosition) {
         posSpring.setPosition(lineY);
         scaleSpring.setPosition(targetScale);
       } else {
@@ -947,7 +957,7 @@ export class LyricRenderer {
     }
 
     const bottomY = position + dotsGap;
-    if (syncImmediate) this.bottomLineSpring.setPosition(bottomY);
+    if (snapPosition) this.bottomLineSpring.setPosition(bottomY);
     else this.bottomLineSpring.setTargetPosition(bottomY, cascadeDelay);
   };
 
@@ -1076,8 +1086,12 @@ export class LyricRenderer {
     }
 
     const frameDeltaSec = (deltaTime || 16) / 1000;
-    const attackFactor = 1 - Math.exp(-this.alphaAttackSpeed * frameDeltaSec);
-    const releaseFactor = 1 - Math.exp(-this.alphaReleaseSpeed * frameDeltaSec);
+    const attackFactor = this.animateLineTransitions
+      ? 1 - Math.exp(-this.alphaAttackSpeed * frameDeltaSec)
+      : 1;
+    const releaseFactor = this.animateLineTransitions
+      ? 1 - Math.exp(-this.alphaReleaseSpeed * frameDeltaSec)
+      : 1;
     const brightenFactor = this.hasWordTiming ? attackFactor : releaseFactor;
     const blurFactor = 1 - Math.exp(-12 * frameDeltaSec);
     const halfInactive = this.inactiveAlpha * 0.5;

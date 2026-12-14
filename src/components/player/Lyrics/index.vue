@@ -65,6 +65,8 @@ const props = withDefaults(
     enableFloatAnimation?: boolean;
     /** Whether to enable line scale effect */
     enableScale?: boolean;
+    /** 是否由引擎播放整行的入场和切换动效。 */
+    animateLineTransitions?: boolean;
     /**
      * Whether to enable syllable emphasis effect
      * @default false
@@ -104,6 +106,7 @@ const props = withDefaults(
     enableWordHighlight: DEFAULTS.enableWordHighlight,
     enableFloatAnimation: DEFAULTS.enableFloatAnimation,
     enableScale: DEFAULTS.enableScale,
+    animateLineTransitions: DEFAULTS.animateLineTransitions,
     enableEmphasizeEffect: DEFAULTS.enableEmphasizeEffect,
     showTranslation: true,
     showRomanization: true,
@@ -267,6 +270,11 @@ watch(
 watch(
   () => props.enableScale,
   (v) => renderer?.setConfig({ enableScale: v }),
+);
+
+watch(
+  () => props.animateLineTransitions,
+  (v) => renderer?.setConfig({ animateLineTransitions: v }),
 );
 
 watch(
