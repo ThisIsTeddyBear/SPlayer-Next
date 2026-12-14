@@ -1,25 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { detectVideoLetterbox, sampleVideoEdgeColors } from "./companionVideoFraming";
+import {
+  confirmVideoFraming,
+  inspectVideoFraming,
+  sampleVideoEdgeColors,
+  type VideoLetterbox,
+} from "./companionVideoFraming";
 
 const width = 160;
 const height = 108;
 
-const frame = (brightness: (x: number, y: number) => number) => {
+const frame = (color: (x: number, y: number) => number | [number, number, number]) => {
   const data = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const index = (y * width + x) * 4;
-      data.fill(brightness(x, y), index, index + 3);
+      const pixel = color(x, y);
+      data.set(typeof pixel === "number" ? [pixel, pixel, pixel] : pixel, index);
       data[index + 3] = 255;
     }
   }
   return { data, width, height };
 };
 
-describe("detectVideoLetterbox", () => {
+const samples = (frames: (VideoLetterbox | null)[], spacing = 1) =>
+  frames.map((framing, index) => ({ time: index * spacing, framing }));
+
+describe("inspectVideoFraming", () => {
   it("finds near-black bands around the picture", () => {
     const image = frame((_, y) => (y >= 14 && y < 94 ? 130 : 12));
-    expect(detectVideoLetterbox(image)).toEqual({ top: 14, bottom: 14 });
+    expect(inspectVideoFraming(image)).toEqual({ top: 14, bottom: 14 });
   });
 
   it("finds the picture when bright text occupies part of the lower band", () => {
@@ -28,13 +37,41 @@ describe("detectVideoLetterbox", () => {
       if (y >= 98 && y < 105 && x >= 64 && x < 96) return 240;
       return 0;
     });
-    expect(detectVideoLetterbox(image)).toEqual({ top: 14, bottom: 12 });
+    expect(inspectVideoFraming(image)).toEqual({ top: 14, bottom: 12 });
   });
 
-  it("leaves dark transitions and full-frame shots uncropped", () => {
-    expect(detectVideoLetterbox(frame(() => 12))).toBeNull();
-    expect(detectVideoLetterbox(frame(() => 70))).toBeNull();
-    expect(detectVideoLetterbox(frame((_, y) => (y < 14 ? 0 : 70)))).toBeNull();
+  it("finds a narrow patch of scene detail while ignoring wide centered text in the bar", () => {
+    const image = frame((x, y) => {
+      if (y >= 14 && y < 94 && x >= 29 && x < 51) return 90;
+      if (y >= 99 && y < 105 && x >= 52 && x < 108) return 240;
+      return 0;
+    });
+    expect(inspectVideoFraming(image)).toEqual({ top: 14, bottom: 14 });
+  });
+
+  it("distinguishes inconclusive dark transitions from full-frame shots", () => {
+    expect(inspectVideoFraming(frame(() => 12))).toBeNull();
+    expect(inspectVideoFraming(frame(() => 70))).toEqual({ top: 0, bottom: 0 });
+    expect(inspectVideoFraming(frame((_, y) => (y < 14 ? 0 : 70)))).toBeNull();
+  });
+});
+
+describe("confirmVideoFraming", () => {
+  it("accepts matching frames from a later scene after an inconclusive opening", () => {
+    const opening = Array<null>(12).fill(null);
+    const bars = { top: 14, bottom: 14 };
+    expect(confirmVideoFraming(samples(opening), 120)).toBeNull();
+    expect(confirmVideoFraming(samples([...opening.slice(2), bars, bars]), 120)).toBeNull();
+    expect(confirmVideoFraming(samples([...opening.slice(3), bars, bars, bars]), 120)).toEqual(bars);
+  });
+
+  it("does not lock a brief full-frame intro before later letterboxing", () => {
+    const fullFrame = { top: 0, bottom: 0 };
+    const intro = Array<VideoLetterbox>(8).fill(fullFrame);
+    const bars = { top: 14, bottom: 14 };
+    expect(confirmVideoFraming(samples(intro, 0.65), 120)).toBeNull();
+    expect(confirmVideoFraming(samples([...intro, bars, bars, bars]), 120)).toEqual(bars);
+    expect(confirmVideoFraming(samples(intro, 2), 120)).toEqual(fullFrame);
   });
 });
 
@@ -47,7 +84,21 @@ it("uses each picture edge for its glow and ignores the cropped bands", () => {
   });
 
   expect(sampleVideoEdgeColors(image, 14 / height, 12 / height)).toEqual({
-    top: "rgb(14 14 14)",
-    bottom: "rgb(42 42 42)",
+    top: { left: "rgb(32 32 32)", center: "rgb(32 32 32)", right: "rgb(32 32 32)" },
+    bottom: { left: "rgb(96 96 96)", center: "rgb(96 96 96)", right: "rgb(96 96 96)" },
+  });
+});
+
+it("keeps cyan and gold in their own regions and caps bright whites", () => {
+  const image = frame((x) => {
+    if (x < 53) return [0, 160, 220];
+    if (x >= 107) return [240, 130, 20];
+    return 255;
+  });
+
+  expect(sampleVideoEdgeColors(image, 0, 0).top).toEqual({
+    left: "rgb(0 106 152)",
+    center: "rgb(152 152 152)",
+    right: "rgb(152 76 0)",
   });
 });

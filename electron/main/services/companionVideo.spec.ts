@@ -48,6 +48,13 @@ beforeEach(async () => {
       segments TEXT NOT NULL,
       last_used_at INTEGER NOT NULL
     );
+    CREATE TABLE companion_video_framing_cache (
+      video_key TEXT PRIMARY KEY,
+      file_version TEXT NOT NULL,
+      algorithm_version INTEGER NOT NULL,
+      framing TEXT NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
   `);
 });
 
@@ -94,6 +101,40 @@ it("retries analysis errors and remembers a completed result with no synced rang
   expect(await prepare()).toBeNull();
   expect(await prepare()).toBeNull();
   expect(matchCompanionVideo).toHaveBeenCalledTimes(2);
+});
+
+it("restores confirmed framing after reopening and invalidates it only when the video changes", async () => {
+  const framing = { top: 0.125, bottom: 0.125 };
+  const initial = await prepare();
+  const { cacheCompanionVideoFraming } = await import("./companionVideo");
+  expect(initial?.framing).toBeUndefined();
+  await cacheCompanionVideoFraming(initial?.url, framing);
+
+  database.close();
+  vi.resetModules();
+  database = new DatabaseSync(databasePath);
+  expect((await prepare())?.framing).toEqual(framing);
+  expect(matchCompanionVideo).toHaveBeenCalledTimes(1);
+
+  await writeFile(audioPath, "replacement audio");
+  expect((await prepare())?.framing).toEqual(framing);
+
+  await writeFile(videoPath, "replacement video");
+  expect((await prepare())?.framing).toBeUndefined();
+});
+
+it("clears saved full-frame decisions and ignores writes from a session opened before the clear", async () => {
+  const framing = { top: 0, bottom: 0 };
+  const initial = await prepare();
+  const { cacheCompanionVideoFraming } = await import("./companionVideo");
+  const { clearCompanionVideoCache } = await import("../database/companionVideoCache");
+  await cacheCompanionVideoFraming(initial?.url, framing);
+  const cached = await prepare();
+  expect(cached?.framing).toEqual(framing);
+
+  clearCompanionVideoCache();
+  await cacheCompanionVideoFraming(cached?.url, framing);
+  expect((await prepare())?.framing).toBeUndefined();
 });
 
 it("refreshes cached ranges and preserves them when a later refresh finds no match", async () => {

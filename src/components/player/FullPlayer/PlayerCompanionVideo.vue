@@ -2,6 +2,7 @@
 import type {
   CompanionVideo,
   CompanionVideoContinuation,
+  CompanionVideoFraming,
   CompanionVideoSegment,
 } from "@shared/types/companionVideo";
 import { inferCompanionVideoContinuations } from "@shared/utils/companionVideoTimeline";
@@ -17,18 +18,24 @@ const emit = defineEmits<{
   error: [];
   sectionChange: [active: boolean];
   continuationsChange: [ranges: CompanionVideoContinuation[]];
+  framingDetected: [url: string, framing: CompanionVideoFraming];
 }>();
 const status = useStatusStore();
 const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
 const viewport = ref<HTMLDivElement | null>(null);
 const visible = ref(false);
-const { framingStyle, readyToReveal, updateSourceAspect } = useCompanionVideoFraming(
-  element,
-  viewport,
-  computed(() => status.isPlayerExpanded && visible.value && visibility.value === "visible"),
-  computed(() => status.isPlaying),
-);
+const { edgeColors, framing, framingStyle, readyToReveal, updateSourceAspect } =
+  useCompanionVideoFraming(
+    element,
+    viewport,
+    computed(() => status.isPlayerExpanded && visible.value && visibility.value === "visible"),
+    computed(() => status.isPlaying),
+    props.video.framing,
+  );
+watch(framing, (value) => {
+  if (value) emit("framingDetected", props.video.url, value);
+});
 const videoDurationMs = ref(0);
 const continuations = computed(() =>
   inferCompanionVideoContinuations(props.video.segments, status.duration, videoDurationMs.value),
@@ -217,8 +224,18 @@ onBeforeUnmount(() => element.value?.pause());
     :class="{ 'video-viewport-visible': visible && readyToReveal }"
     :style="framingStyle"
   >
-    <div class="video-ambient video-ambient-top absolute inset-x-0 top-0" />
-    <div class="video-ambient video-ambient-bottom absolute inset-x-0 bottom-0" />
+    <div
+      v-for="(colors, edge) in edgeColors"
+      :key="edge"
+      class="video-ambient absolute inset-x-0"
+      :class="`video-ambient-${edge}`"
+      :style="{
+        '--companion-glow-left': colors.left,
+        '--companion-glow-center': colors.center,
+        '--companion-glow-right': colors.right,
+      }"
+      aria-hidden="true"
+    />
     <div class="video-frame relative overflow-hidden">
       <video
         ref="element"
@@ -241,6 +258,24 @@ onBeforeUnmount(() => element.value?.pause());
 </template>
 
 <style scoped>
+@property --companion-glow-left {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: black;
+}
+
+@property --companion-glow-center {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: black;
+}
+
+@property --companion-glow-right {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: black;
+}
+
 .video-viewport {
   container-type: size;
   opacity: 0;
@@ -253,17 +288,33 @@ onBeforeUnmount(() => element.value?.pause());
 
 .video-ambient {
   height: max(0px, calc((100cqh - 100cqw / var(--picture-aspect)) / 2));
-  transition: background-color 650ms ease-out;
+  background: linear-gradient(
+    to right,
+    var(--companion-glow-left) 12%,
+    var(--companion-glow-center) 50%,
+    var(--companion-glow-right) 88%
+  );
+  mask-image: linear-gradient(
+    var(--ambient-direction),
+    #000,
+    rgb(0 0 0 / 0.74) 35%,
+    rgb(0 0 0 / 0.24) 77%,
+    transparent
+  );
+  transition:
+    --companion-glow-left 650ms ease-in-out,
+    --companion-glow-center 650ms ease-in-out,
+    --companion-glow-right 650ms ease-in-out;
 }
 
 .video-ambient-top {
-  background-color: var(--video-ambient-top);
-  mask-image: radial-gradient(ellipse 88% 125% at 50% 100%, #000 16%, transparent 95%);
+  top: 0;
+  --ambient-direction: to top;
 }
 
 .video-ambient-bottom {
-  background-color: var(--video-ambient-bottom);
-  mask-image: radial-gradient(ellipse 88% 125% at 50% 0%, #000 16%, transparent 95%);
+  bottom: 0;
+  --ambient-direction: to bottom;
 }
 
 .video-frame {

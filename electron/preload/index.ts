@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { CompanionVideoFraming } from "@shared/types/companionVideo";
 import type { RendererRuntime } from "@shared/types/runtime";
 import type { ExternalApiStatus, McpStatus, TaskbarLyricSettings } from "@shared/types/settings";
 import type {
@@ -98,6 +99,8 @@ const api = {
     hasCompanionVideo: () => ipcRenderer.invoke("player:hasCompanionVideo"),
     prepareCompanionVideo: (refresh?: boolean) =>
       ipcRenderer.invoke("player:prepareCompanionVideo", refresh),
+    cacheCompanionVideoFraming: (url: string, framing: CompanionVideoFraming) =>
+      ipcRenderer.invoke("player:cacheCompanionVideoFraming", url, framing),
     readLyricFile: (filePath: string) => ipcRenderer.invoke("player:readLyricFile", filePath),
     syncPlayMode: (repeatMode: string, shuffleMode: string) =>
       ipcRenderer.send("player:syncPlayMode", repeatMode, shuffleMode),

@@ -53,6 +53,7 @@ const {
   video: preparedCompanionVideo,
   toggle: toggleCompanionVideo,
   resync: resyncCompanionVideo,
+  rememberFraming: rememberCompanionVideoFraming,
   onError: onCompanionVideoError,
 } = useCompanionVideo();
 
@@ -312,6 +313,7 @@ const toggleLyric = (): void => {
           :key="companionVideo.url"
           :video="companionVideo"
           @continuations-change="videoContinuations = $event"
+          @framing-detected="rememberCompanionVideoFraming"
           @error="onCompanionVideoError"
         />
         <PlayerBackground v-else />
@@ -764,7 +766,7 @@ const toggleLyric = (): void => {
   gap: 1px clamp(8px, 2vw, 24px);
   height: var(--video-transport-height);
   padding: 4px clamp(12px, 3vw, 48px) 8px;
-  background: linear-gradient(to top, #050609, rgb(5 6 9 / 0.76) 58%, transparent);
+  background: linear-gradient(to top, rgb(5 6 9 / 0.82), rgb(5 6 9 / 0.43) 54%, transparent);
 }
 
 .video-transport .transport-center {

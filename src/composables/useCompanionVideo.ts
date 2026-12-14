@@ -1,4 +1,8 @@
-import { COMPANION_VIDEO_MIN_SEGMENT_MS, type CompanionVideo } from "@shared/types/companionVideo";
+import {
+  COMPANION_VIDEO_MIN_SEGMENT_MS,
+  type CompanionVideo,
+  type CompanionVideoFraming,
+} from "@shared/types/companionVideo";
 import { toast } from "@/composables/useToast";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
@@ -58,7 +62,7 @@ export const useCompanionVideo = () => {
     if (request !== requestId) return;
     matching.value = false;
     if (result) {
-      video.value = result;
+      video.value = { ...result };
       if (refresh) toast.success(t("player.companionVideo.resynced"));
     } else if (refresh) {
       toast.warning(t("player.companionVideo.resyncFailed"));
@@ -80,11 +84,21 @@ export const useCompanionVideo = () => {
 
   const resync = (): Promise<void> => prepare(true);
 
+  const rememberFraming = (url: string, framing: CompanionVideoFraming): void => {
+    const current = video.value;
+    if (!current || current.url !== url) return;
+    // 供同一首歌重新展开时使用，避免重新建立视频时间轴。
+    current.framing = framing;
+    void window.api.player.cacheCompanionVideoFraming(url, framing).catch((error) => {
+      console.warn("[companion video] Could not cache video framing", error);
+    });
+  };
+
   const onError = (): void => {
     if (!video.value) return;
     video.value = null;
     toast.warning(t("player.companionVideo.playFailed"));
   };
 
-  return { available, matching, video, toggle, resync, onError };
+  return { available, matching, video, toggle, resync, rememberFraming, onError };
 };

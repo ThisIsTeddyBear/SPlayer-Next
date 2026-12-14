@@ -1,4 +1,4 @@
-import type { CompanionVideo } from "./companionVideo";
+import type { CompanionVideo, CompanionVideoFraming } from "./companionVideo";
 import type { LyricFormat } from "./lyrics";
 import type { Platform } from "./platform";
 
@@ -202,6 +202,7 @@ export interface PlayerApi {
   getCoverRaw: () => Promise<IpcResponse<string | null>>;
   hasCompanionVideo: () => Promise<boolean>;
   prepareCompanionVideo: (refresh?: boolean) => Promise<CompanionVideo | null>;
+  cacheCompanionVideoFraming: (url: string, framing: CompanionVideoFraming) => Promise<void>;
   readLyricFile: (filePath: string) => Promise<IpcResponse<string>>;
   reinit: () => Promise<IpcResponse>;
   setNormalizationEnabled: (enabled: boolean) => Promise<IpcResponse>;

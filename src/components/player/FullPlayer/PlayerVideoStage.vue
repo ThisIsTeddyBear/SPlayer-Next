@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import type { CompanionVideo, CompanionVideoContinuation } from "@shared/types/companionVideo";
+import type {
+  CompanionVideo,
+  CompanionVideoContinuation,
+  CompanionVideoFraming,
+} from "@shared/types/companionVideo";
 import PlayerCompanionVideo from "./PlayerCompanionVideo.vue";
 import PlayerCover from "./PlayerCover.vue";
 
 defineProps<{ video: CompanionVideo }>();
-defineEmits<{ error: []; continuationsChange: [ranges: CompanionVideoContinuation[]] }>();
+defineEmits<{
+  error: [];
+  continuationsChange: [ranges: CompanionVideoContinuation[]];
+  framingDetected: [url: string, framing: CompanionVideoFraming];
+}>();
 
 const loadOriginalCover = ref(false);
 
@@ -26,6 +34,7 @@ const onSectionChange = (active: boolean): void => {
       :video="video"
       @section-change="onSectionChange"
       @continuations-change="$emit('continuationsChange', $event)"
+      @framing-detected="(url, framing) => $emit('framingDetected', url, framing)"
       @error="$emit('error')"
     />
   </div>

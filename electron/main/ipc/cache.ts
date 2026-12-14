@@ -176,8 +176,10 @@ const categoryHandlers: Record<
   },
   companionVideoSync: {
     kind: "db",
-    path: () => "companion_video_cache",
-    size: () => tableSize("companion_video_cache", ["pair_key", "file_versions", "segments"]),
+    path: () => "companion_video_cache, companion_video_framing_cache",
+    size: () =>
+      tableSize("companion_video_cache", ["pair_key", "file_versions", "segments"]) +
+      tableSize("companion_video_framing_cache", ["video_key", "file_version", "framing"]),
     clear: clearCompanionVideoCache,
   },
 };

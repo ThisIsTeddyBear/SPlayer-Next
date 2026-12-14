@@ -3,6 +3,7 @@ import { session } from "electron";
 import { COMPANION_VIDEO_SCHEME } from "@shared/types/companionVideo";
 import { MAIN_PARTITION } from "@main/utils/protocol";
 import {
+  cacheCompanionVideoFraming,
   hasCompanionVideo,
   prepareCompanionVideo,
   serveCompanionVideo,
@@ -18,5 +19,8 @@ export const registerCompanionVideoIpc = (): void => {
   ipcMain.handle("player:hasCompanionVideo", hasCompanionVideo);
   ipcMain.handle("player:prepareCompanionVideo", (_event, refresh: unknown) =>
     prepareCompanionVideo(refresh === true),
+  );
+  ipcMain.handle("player:cacheCompanionVideoFraming", (_event, url: unknown, framing: unknown) =>
+    cacheCompanionVideoFraming(url, framing),
   );
 };

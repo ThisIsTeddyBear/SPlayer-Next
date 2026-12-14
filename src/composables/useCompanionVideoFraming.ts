@@ -1,8 +1,10 @@
 import type { Ref } from "vue";
+import type { CompanionVideoFraming } from "@shared/types/companionVideo";
 import {
-  detectVideoLetterbox,
+  confirmVideoFraming,
+  inspectVideoFraming,
   sampleVideoEdgeColors,
-  type VideoLetterbox,
+  type VideoFramingSample,
 } from "@/utils/companionVideoFraming";
 
 const SAMPLE_WIDTH = 160;
@@ -12,8 +14,9 @@ const AMBIENT_HEIGHT = 24;
 const INITIAL_SAMPLE_INTERVAL_MS = 140;
 const REVEAL_TIMEOUT_MS = 400;
 const SAMPLE_INTERVAL_MS = 650;
-const MAX_SAMPLES = 12;
-const REQUIRED_MATCHES = 3;
+const RETRY_SAMPLE_INTERVAL_MS = 2_000;
+const RECENT_FRAME_LIMIT = 12;
+const DARK_EDGE = { left: "black", center: "black", right: "black" };
 
 /** 只在视频可见时稀疏采样，确认后固定取景，避免画面随镜头明暗跳动。 */
 export const useCompanionVideoFraming = (
@@ -21,16 +24,19 @@ export const useCompanionVideoFraming = (
   viewport: Ref<HTMLDivElement | null>,
   active: Ref<boolean>,
   playing: Ref<boolean>,
+  initialFraming?: CompanionVideoFraming,
 ) => {
   const sourceAspect = ref(16 / 9);
-  const letterbox = shallowRef<VideoLetterbox | null>(null);
-  const edgeColors = shallowRef<ReturnType<typeof sampleVideoEdgeColors>>();
-  const readyToReveal = ref(false);
+  const framing = shallowRef(initialFraming);
+  const edgeColors = shallowRef<ReturnType<typeof sampleVideoEdgeColors>>({
+    top: DARK_EDGE,
+    bottom: DARK_EDGE,
+  });
+  const readyToReveal = ref(initialFraming !== undefined);
   const { width, height } = useElementSize(viewport);
   const reducedMotion = usePreferredReducedMotion();
   const picture = computed(() => {
-    const top = (letterbox.value?.top ?? 0) / SAMPLE_HEIGHT;
-    const bottom = (letterbox.value?.bottom ?? 0) / SAMPLE_HEIGHT;
+    const { top = 0, bottom = 0 } = framing.value ?? {};
     const height = 1 - top - bottom;
     return { top, bottom, height, aspect: sourceAspect.value / height };
   });
@@ -40,10 +46,9 @@ export const useCompanionVideoFraming = (
       width.value > 0 &&
       height.value - width.value / picture.value.aspect >= 4,
   );
-  const sampleTimes: number[] = [];
-  const candidates: VideoLetterbox[] = [];
+  const recentFrames: VideoFramingSample[] = [];
+  let framesChecked = 0;
   let context: CanvasRenderingContext2D | null | undefined;
-  let framingFinished = false;
   let samplingFailed = false;
 
   // 给首帧留出短暂的裁边时间，画面不明确时仍按时显示。
@@ -60,7 +65,7 @@ export const useCompanionVideoFraming = (
   });
 
   const needsFrameSamples = (): boolean =>
-    !samplingFailed && (!framingFinished || ambientVisible.value);
+    !samplingFailed && (!framing.value || ambientVisible.value);
 
   const sample = (video: HTMLVideoElement, mediaTime: number): void => {
     if (
@@ -72,8 +77,10 @@ export const useCompanionVideoFraming = (
     }
 
     const minMediaGap = readyToReveal.value ? 0.25 : 0.1;
+    const framingFinished = framing.value !== undefined;
     const checkFraming =
-      !framingFinished && !sampleTimes.some((time) => Math.abs(time - mediaTime) < minMediaGap);
+      !framingFinished &&
+      !recentFrames.some(({ time }) => Math.abs(time - mediaTime) < minMediaGap);
     if (!checkFraming && !ambientVisible.value) return;
     const sampleWidth = framingFinished ? AMBIENT_WIDTH : SAMPLE_WIDTH;
     const sampleHeight = framingFinished ? AMBIENT_HEIGHT : SAMPLE_HEIGHT;
@@ -93,35 +100,37 @@ export const useCompanionVideoFraming = (
       context.canvas.height = sampleHeight;
     }
 
+    let frame: ImageData;
     try {
       context.drawImage(video, 0, 0, sampleWidth, sampleHeight);
-      const frame = context.getImageData(0, 0, sampleWidth, sampleHeight);
-      if (checkFraming) {
-        sampleTimes.push(mediaTime);
-        const candidate = detectVideoLetterbox(frame);
-        if (candidate) {
-          candidates.push(candidate);
-          const matches = candidates.filter(
-            ({ top, bottom }) =>
-              Math.abs(top - candidate.top) <= 2 && Math.abs(bottom - candidate.bottom) <= 2,
-          );
-          if (matches.length >= REQUIRED_MATCHES) {
-            letterbox.value = {
-              top: matches.reduce((sum, bars) => sum + bars.top, 0) / matches.length,
-              bottom: matches.reduce((sum, bars) => sum + bars.bottom, 0) / matches.length,
-            };
-          }
-        }
-        framingFinished = letterbox.value !== null || sampleTimes.length >= MAX_SAMPLES;
-        if (framingFinished) readyToReveal.value = true;
-      }
-      if (framingFinished && ambientVisible.value) {
-        const { top, bottom } = picture.value;
-        edgeColors.value = sampleVideoEdgeColors(frame, top, bottom);
-      }
-    } catch {
+      frame = context.getImageData(0, 0, sampleWidth, sampleHeight);
+    } catch (error) {
+      // 跳转或解码切换期间可能暂时没有可读帧，下一次采样继续尝试。
+      if (error instanceof DOMException && error.name === "InvalidStateError") return;
       samplingFailed = true;
       readyToReveal.value = true;
+      context = undefined;
+      console.warn("[companion video] Could not sample video frames", error);
+      return;
+    }
+
+    const observation = checkFraming ? inspectVideoFraming(frame) : null;
+    if (checkFraming) {
+      if (recentFrames.length === RECENT_FRAME_LIMIT) recentFrames.shift();
+      recentFrames.push({ time: mediaTime, framing: observation });
+      framesChecked++;
+      const confirmed = confirmVideoFraming(recentFrames, video.duration);
+      if (confirmed) {
+        framing.value = {
+          top: confirmed.top / SAMPLE_HEIGHT,
+          bottom: confirmed.bottom / SAMPLE_HEIGHT,
+        };
+        readyToReveal.value = true;
+      }
+    }
+    if (ambientVisible.value && (framing.value || observation?.top === 0)) {
+      const { top, bottom } = picture.value;
+      edgeColors.value = sampleVideoEdgeColors(frame, top, bottom);
     }
     if (!needsFrameSamples()) context = undefined;
   };
@@ -141,10 +150,10 @@ export const useCompanionVideoFraming = (
       let timer: ReturnType<typeof setTimeout> | undefined;
       let frame: number | undefined;
       const scheduleSample = (): void => {
-        if (needsFrameSamples()) {
-          const delay = readyToReveal.value ? SAMPLE_INTERVAL_MS : INITIAL_SAMPLE_INTERVAL_MS;
-          timer = setTimeout(readFrame, delay);
-        }
+        if (!needsFrameSamples()) return;
+        const retryingFraming = !framing.value && framesChecked >= RECENT_FRAME_LIMIT;
+        const delay = retryingFraming ? RETRY_SAMPLE_INTERVAL_MS : SAMPLE_INTERVAL_MS;
+        timer = setTimeout(readFrame, readyToReveal.value ? delay : INITIAL_SAMPLE_INTERVAL_MS);
       };
       const readFrame = (): void => {
         if (!readyToReveal.value) {
@@ -180,10 +189,8 @@ export const useCompanionVideoFraming = (
       "--picture-aspect": aspect,
       "--picture-height": height,
       "--picture-center": `${(0.5 + (top - bottom) / 2) * 100}%`,
-      "--video-ambient-top": edgeColors.value?.top ?? "black",
-      "--video-ambient-bottom": edgeColors.value?.bottom ?? "black",
     };
   });
 
-  return { framingStyle, readyToReveal, updateSourceAspect };
+  return { edgeColors, framing, framingStyle, readyToReveal, updateSourceAspect };
 };

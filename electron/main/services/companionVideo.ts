@@ -10,8 +10,10 @@ import {
 } from "@shared/types/companionVideo";
 import { buildCompanionVideoTimeline } from "@shared/utils/companionVideoTimeline";
 import {
+  getCachedCompanionVideoFraming,
   getCachedCompanionVideoSegments,
   getCompanionVideoCacheGeneration,
+  setCachedCompanionVideoFraming,
   setCachedCompanionVideoSegments,
 } from "@main/database/companionVideoCache";
 import { playerLog } from "@main/utils/logger";
@@ -24,8 +26,10 @@ import {
 
 interface PreparedVideo {
   generation: number;
+  cacheGeneration: number;
   path: string;
   contentType: string;
+  videoKey: string;
   videoVersion: string;
   url: string;
 }
@@ -116,8 +120,18 @@ const matchVideo = async (
 
   if (!segments.length || !isCurrentPlaybackLoad(generation)) return null;
   const url = `${COMPANION_VIDEO_SCHEME}://media/${randomUUID()}`;
-  prepared = { generation, path: videoPath, contentType, videoVersion, url };
-  return { url, segments };
+  const videoKey = createHash("sha256").update(path.normalize(videoPath)).digest("hex");
+  const framing = getCachedCompanionVideoFraming(videoKey, videoVersion);
+  prepared = {
+    generation,
+    cacheGeneration: getCompanionVideoCacheGeneration(),
+    path: videoPath,
+    contentType,
+    videoKey,
+    videoVersion,
+    url,
+  };
+  return framing ? { url, segments, framing } : { url, segments };
 };
 
 export const prepareCompanionVideo = async (refresh = false): Promise<CompanionVideo | null> => {
@@ -141,6 +155,28 @@ export const prepareCompanionVideo = async (refresh = false): Promise<CompanionV
     });
   pending = { generation, refresh, promise };
   return promise;
+};
+
+/** 只缓存当前已匹配且未被替换的视频取景。 */
+export const cacheCompanionVideoFraming = async (url: unknown, framing: unknown): Promise<void> => {
+  const current = prepared;
+  if (!current || current.url !== url || !isCurrentPlaybackLoad(current.generation)) return;
+
+  const info = await stat(current.path).catch(() => null);
+  if (
+    !info?.isFile() ||
+    prepared !== current ||
+    !isCurrentPlaybackLoad(current.generation) ||
+    fileVersion(info) !== current.videoVersion
+  ) {
+    return;
+  }
+  setCachedCompanionVideoFraming(
+    current.videoKey,
+    current.videoVersion,
+    framing,
+    current.cacheGeneration,
+  );
 };
 
 const readRange = (header: string | null, size: number): [number, number] | null => {
