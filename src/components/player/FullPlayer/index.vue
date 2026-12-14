@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CompanionVideoContinuation } from "@shared/types/companionVideo";
+import type { CompanionVideo, CompanionVideoContinuation } from "@shared/types/companionVideo";
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
@@ -50,7 +50,7 @@ const { snapToNearestLyric } = useProgressLyric();
 const {
   available: videoAvailable,
   matching: videoMatching,
-  video: companionVideo,
+  video: preparedCompanionVideo,
   toggle: toggleCompanionVideo,
   resync: resyncCompanionVideo,
   onError: onCompanionVideoError,
@@ -58,9 +58,14 @@ const {
 
 const lyricRef = ref<InstanceType<typeof Lyrics> | InstanceType<typeof AMLLLyrics>>();
 const videoLyricRef = ref<InstanceType<typeof PlayerVideoLyrics>>();
-const lyricMounted = ref(false);
+const contentMounted = ref(false);
 const initialLyricTimeMs = ref(0);
 const visibility = useDocumentVisibility();
+// 收起动画仍会显示播放器，保留离场前的视频布局直到动画结束。
+const companionVideo = computed<CompanionVideo | null>((previous) => {
+  if (isPlayerExpanded.value) return preparedCompanionVideo.value;
+  return contentMounted.value ? (previous ?? null) : null;
+});
 const isVideoMode = computed(() => !!companionVideo.value);
 const videoContinuations = shallowRef<CompanionVideoContinuation[]>([]);
 const scrubbing = ref(false);
@@ -110,10 +115,10 @@ const onAfterEnter = () => {
   });
 };
 
-/** 展开动画开始时就挂载歌词，给引擎预留初始化时间 */
+/** 在入场前挂载内容，为歌词引擎预留初始化时间。 */
 const onBeforeEnter = () => {
   initialLyricTimeMs.value = getCurrentTime() + status.lyricOffsetMs;
-  lyricMounted.value = true;
+  contentMounted.value = true;
 };
 
 /** 收起前 */
@@ -124,7 +129,7 @@ const onBeforeLeave = () => {
 
 /** 收起后 */
 const onAfterLeave = () => {
-  lyricMounted.value = false;
+  contentMounted.value = false;
 };
 
 watch(visibility, (state) => {
@@ -144,7 +149,7 @@ watch(companionVideo, (video) => {
 
 // 重新挂载时，刷新初始时间
 watch(hasLyric, (value) => {
-  if (value && lyricMounted.value) {
+  if (value && contentMounted.value) {
     initialLyricTimeMs.value = getCurrentTime() + status.lyricOffsetMs;
   }
 });
@@ -203,7 +208,7 @@ const lyricFontSize = computed(() =>
 );
 
 const { immersive, onPlayerMouseEnter, onPlayerMouseLeave, onMainMove, onBarEnter, onBarLeave } =
-  useImmersiveMode(isPlayerExpanded, isVideoMode, keepVideoControlsVisible);
+  useImmersiveMode(contentMounted, isVideoMode, keepVideoControlsVisible);
 
 const onPointerActivity = (): void => {
   keyboardControls.value = false;
@@ -213,7 +218,7 @@ const onPointerActivity = (): void => {
 useEventListener(
   "keydown",
   (event) => {
-    if (!isVideoMode.value) return;
+    if (!isPlayerExpanded.value || !isVideoMode.value) return;
     if (event.key === "Tab") keyboardControls.value = true;
     onMainMove();
   },
@@ -285,6 +290,7 @@ const toggleLyric = (): void => {
     >
       <div
         v-show="isPlayerExpanded"
+        :inert="!isPlayerExpanded"
         class="fixed inset-0 z-200 overflow-hidden text-cover"
         :class="[
           {
@@ -435,7 +441,7 @@ const toggleLyric = (): void => {
               }"
             >
               <AMLLLyrics
-                v-if="lyricMounted && hasLyric && useAmlLyrics"
+                v-if="contentMounted && hasLyric && useAmlLyrics"
                 ref="lyricRef"
                 :lyric-lines="media.parsedLyric"
                 :initial-time="initialLyricTimeMs"
@@ -466,7 +472,7 @@ const toggleLyric = (): void => {
                 </template>
               </AMLLLyrics>
               <Lyrics
-                v-else-if="lyricMounted && hasLyric"
+                v-else-if="contentMounted && hasLyric"
                 ref="lyricRef"
                 :lyric-lines="media.parsedLyric"
                 :initial-time="initialLyricTimeMs"
@@ -500,7 +506,7 @@ const toggleLyric = (): void => {
                 </template>
               </Lyrics>
               <div
-                v-else-if="lyricMounted"
+                v-else-if="contentMounted"
                 class="w-full h-full flex items-center justify-center text-cover/45"
               >
                 <span>{{ $t("player.noLyrics") }}</span>

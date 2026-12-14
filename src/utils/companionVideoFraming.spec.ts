@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectVideoLetterbox } from "./companionVideoFraming";
+import { detectVideoLetterbox, sampleVideoEdgeColors } from "./companionVideoFraming";
 
 const width = 160;
 const height = 108;
@@ -35,5 +35,19 @@ describe("detectVideoLetterbox", () => {
     expect(detectVideoLetterbox(frame(() => 12))).toBeNull();
     expect(detectVideoLetterbox(frame(() => 70))).toBeNull();
     expect(detectVideoLetterbox(frame((_, y) => (y < 14 ? 0 : 70)))).toBeNull();
+  });
+});
+
+it("uses each picture edge for its glow and ignores the cropped bands", () => {
+  const image = frame((x, y) => {
+    if (y >= 14 && y < 45) return 50;
+    if (y >= 66 && y < 96) return 150;
+    if (y >= 98 && x >= 40 && x < 120) return 255;
+    return 0;
+  });
+
+  expect(sampleVideoEdgeColors(image, 14 / height, 12 / height)).toEqual({
+    top: "rgb(14 14 14)",
+    bottom: "rgb(42 42 42)",
   });
 });

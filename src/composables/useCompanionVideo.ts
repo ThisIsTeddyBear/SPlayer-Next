@@ -10,7 +10,7 @@ export const useCompanionVideo = () => {
   const visibility = useDocumentVisibility();
   const activeTrackId = computed(() => {
     const track = media.track;
-    if (status.trackLoading || !status.isPlayerExpanded || track?.source !== "local") {
+    if (status.trackLoading || track?.source !== "local") {
       return undefined;
     }
     return track.id;
@@ -22,8 +22,8 @@ export const useCompanionVideo = () => {
   let checking = false;
 
   watch(
-    [activeTrackId, visibility],
-    async ([id, state], previous) => {
+    [activeTrackId, visibility, () => status.isPlayerExpanded],
+    async ([id, state, expanded], previous) => {
       if (id !== previous?.[0]) {
         ++requestId;
         checking = false;
@@ -31,7 +31,9 @@ export const useCompanionVideo = () => {
         matching.value = false;
         video.value = null;
       }
-      if (!id || state !== "visible" || checking || matching.value || video.value) return;
+      if (!id || !expanded || state !== "visible" || checking || matching.value || video.value) {
+        return;
+      }
 
       const request = requestId;
       checking = true;

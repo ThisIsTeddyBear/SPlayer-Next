@@ -21,10 +21,12 @@ const emit = defineEmits<{
 const status = useStatusStore();
 const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
+const viewport = ref<HTMLDivElement | null>(null);
 const visible = ref(false);
-const { framingStyle, updateSourceAspect } = useCompanionVideoFraming(
+const { framingStyle, readyToReveal, updateSourceAspect } = useCompanionVideoFraming(
   element,
-  computed(() => visible.value && visibility.value === "visible"),
+  viewport,
+  computed(() => status.isPlayerExpanded && visible.value && visibility.value === "visible"),
   computed(() => status.isPlaying),
 );
 const videoDurationMs = ref(0);
@@ -54,6 +56,11 @@ let lastAlignmentTarget: number | undefined;
 /** 以无损音轨为时钟，命中片段时只校正静音视频。 */
 const syncVideo = (): void => {
   const video = element.value;
+  if (!status.isPlayerExpanded) {
+    needsAlignment = true;
+    video?.pause();
+    return;
+  }
   const onScreen = visibility.value === "visible";
   const seekChanged = lastSeekRevision !== status.seekRevision;
   if (seekChanged) needsAlignment = true;
@@ -186,6 +193,7 @@ watch(
     () => status.speed,
     () => status.trackLoading,
     () => status.seekRevision,
+    () => status.isPlayerExpanded,
     playbackSegments,
     visibility,
   ],
@@ -203,53 +211,78 @@ onBeforeUnmount(() => element.value?.pause());
 </script>
 
 <template>
-  <div class="video-viewport pointer-events-none absolute inset-0 overflow-hidden">
-    <video
-      ref="element"
-      crossorigin="anonymous"
-      :src="video.url"
-      class="video-picture absolute top-1/2 left-1/2 bg-black"
-      :class="{ 'video-picture-visible': visible }"
-      :style="framingStyle"
-      muted
-      playsinline
-      preload="metadata"
-      @durationchange="onDurationChange"
-      @loadedmetadata="onDurationChange"
-      @resize="updateSourceAspect"
-      @loadeddata="syncVideo"
-      @canplay="syncVideo"
-      @seeked="syncVideo"
-      @error="$emit('error')"
-    />
+  <div
+    ref="viewport"
+    class="video-viewport pointer-events-none absolute inset-0 grid place-items-center bg-black"
+    :class="{ 'video-viewport-visible': visible && readyToReveal }"
+    :style="framingStyle"
+  >
+    <div class="video-ambient video-ambient-top absolute inset-x-0 top-0" />
+    <div class="video-ambient video-ambient-bottom absolute inset-x-0 bottom-0" />
+    <div class="video-frame relative overflow-hidden">
+      <video
+        ref="element"
+        crossorigin="anonymous"
+        :src="video.url"
+        class="video-picture absolute top-1/2 left-0 w-full"
+        muted
+        playsinline
+        preload="metadata"
+        @durationchange="onDurationChange"
+        @loadedmetadata="onDurationChange"
+        @resize="updateSourceAspect"
+        @loadeddata="syncVideo"
+        @canplay="syncVideo"
+        @seeked="syncVideo"
+        @error="$emit('error')"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
 .video-viewport {
   container-type: size;
-}
-
-.video-picture {
-  width: max(100cqw, calc(100cqh * var(--source-aspect) / var(--picture-height)));
-  height: max(calc(100cqw / var(--source-aspect)), calc(100cqh / var(--picture-height)));
-  max-width: none;
-  transform: translate(-50%, calc(-1 * var(--picture-center)));
   opacity: 0;
-  transition:
-    opacity 220ms ease-in-out,
-    width 240ms ease-out,
-    height 240ms ease-out,
-    transform 240ms ease-out;
+  transition: opacity 220ms ease-in-out;
 }
 
-.video-picture-visible {
+.video-viewport-visible {
   opacity: 1;
 }
 
+.video-ambient {
+  height: max(0px, calc((100cqh - 100cqw / var(--picture-aspect)) / 2));
+  transition: background-color 650ms ease-out;
+}
+
+.video-ambient-top {
+  background-color: var(--video-ambient-top);
+  mask-image: radial-gradient(ellipse 88% 125% at 50% 100%, #000 16%, transparent 95%);
+}
+
+.video-ambient-bottom {
+  background-color: var(--video-ambient-bottom);
+  mask-image: radial-gradient(ellipse 88% 125% at 50% 0%, #000 16%, transparent 95%);
+}
+
+.video-frame {
+  width: min(100cqw, calc(100cqh * var(--picture-aspect)));
+  aspect-ratio: var(--picture-aspect);
+}
+
+.video-picture {
+  height: calc(100% / var(--picture-height));
+  transform: translateY(calc(-1 * var(--picture-center)));
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .video-picture {
+  .video-viewport {
     transition: none;
+  }
+
+  .video-ambient {
+    display: none;
   }
 }
 </style>
