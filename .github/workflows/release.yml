@@ -164,7 +164,8 @@ jobs:
               pnpm build:mac --x64 --publish never
               ;;
             macos-arm64)
-              pnpm build:mac --arm64 --publish never
+              lipo node_modules/electron/dist/Electron.app/Contents/MacOS/Electron -verify_arch arm64
+              pnpm build:mac --arm64 --publish never --config.electronDist=node_modules/electron/dist
               ;;
             linux-x64)
               pnpm build:linux --x64 --publish never
