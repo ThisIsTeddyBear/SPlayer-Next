@@ -3,7 +3,6 @@ import type { Stats } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { is } from "@electron-toolkit/utils";
 import {
   COMPANION_VIDEO_SCHEME,
   type CompanionVideo,
@@ -153,8 +152,15 @@ const readRange = (header: string | null, size: number): [number, number] | null
   return start <= end ? [start, end] : null;
 };
 
-/** 仅为当前已匹配的视频签发范围读取能力，渲染进程不能指定本地文件路径。 */
-export const serveCompanionVideo = async (request: Request): Promise<Response> => {
+/**
+ * 仅为当前已匹配的视频签发范围读取能力，渲染进程不能指定本地文件路径。
+ * @param request - 视频协议请求
+ * @param devOrigin - 开发服务器的渲染进程来源，打包应用使用本地来源
+ */
+export const serveCompanionVideo = async (
+  request: Request,
+  devOrigin?: string,
+): Promise<Response> => {
   const current = prepared;
   if (!current || current.url !== request.url || !isCurrentPlaybackLoad(current.generation)) {
     return new Response(null, { status: 404 });
@@ -163,9 +169,8 @@ export const serveCompanionVideo = async (request: Request): Promise<Response> =
     return new Response(null, { status: 405 });
   }
   const origin = request.headers.get("origin");
-  const devUrl = is.dev && process.env["ELECTRON_RENDERER_URL"];
   const localOrigin = origin === "file://" ? origin : "null";
-  const rendererOrigin = devUrl ? new URL(devUrl).origin : localOrigin;
+  const rendererOrigin = devOrigin ?? localOrigin;
   if (origin !== null && origin !== rendererOrigin) {
     return new Response(null, { status: 403 });
   }
