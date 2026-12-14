@@ -9,9 +9,6 @@ export interface VideoFramingSample {
 }
 
 type FramePixels = Pick<ImageData, "data" | "width" | "height">;
-type EdgeColor = [red: number, green: number, blue: number];
-type VideoEdge = { left: EdgeColor; center: EdgeColor; right: EdgeColor };
-export type VideoEdgeColors = { top: VideoEdge; bottom: VideoEdge };
 
 /** 检查上下边界，证据不足时返回空值，画面延伸到边缘时返回零裁边。 */
 export const inspectVideoFraming = ({
@@ -93,7 +90,7 @@ export const sampleVideoEdgeColors = (
   { data, width, height }: FramePixels,
   topInset: number,
   bottomInset: number,
-): VideoEdgeColors => {
+) => {
   const top = Math.ceil(topInset * height);
   const bottom = Math.floor((1 - bottomInset) * height);
   const rows = Math.max(1, Math.round((bottom - top) * 0.16));
@@ -101,7 +98,7 @@ export const sampleVideoEdgeColors = (
   const leftEnd = Math.round(width / 3);
   const rightStart = width - leftEnd;
 
-  const color = (startY: number, startX: number, endX: number): EdgeColor => {
+  const color = (startY: number, startX: number, endX: number): string => {
     let red = 0;
     let green = 0;
     let blue = 0;
@@ -120,11 +117,11 @@ export const sampleVideoEdgeColors = (
       }
     }
     const average = (red + green + blue) / (3 * totalWeight);
-    const [r, g, b] = [red, green, blue].map((sum) =>
+    const channels = [red, green, blue].map((sum) =>
       Math.max(0, average + (sum / totalWeight - average) * 1.18),
     );
-    const gain = Math.min(0.64, 152 / Math.max(1, r, g, b));
-    return [Math.round(r * gain), Math.round(g * gain), Math.round(b * gain)];
+    const gain = Math.min(0.64, 152 / Math.max(1, ...channels));
+    return `rgb(${channels.map((channel) => Math.round(channel * gain)).join(" ")})`;
   };
 
   const edge = (startY: number) => ({
@@ -134,28 +131,4 @@ export const sampleVideoEdgeColors = (
   });
 
   return { top: edge(top), bottom: edge(bottom - rows) };
-};
-
-/** 用相邻三次取样滤除短暂的亮度或色彩尖峰。 */
-export const medianVideoEdgeColors = (
-  older: VideoEdgeColors,
-  recent: VideoEdgeColors,
-  current: VideoEdgeColors,
-): VideoEdgeColors => {
-  const channel = (a: number, b: number, c: number): number =>
-    Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
-  const color = (a: EdgeColor, b: EdgeColor, c: EdgeColor): EdgeColor => [
-    channel(a[0], b[0], c[0]),
-    channel(a[1], b[1], c[1]),
-    channel(a[2], b[2], c[2]),
-  ];
-  const edge = (a: VideoEdge, b: VideoEdge, c: VideoEdge): VideoEdge => ({
-    left: color(a.left, b.left, c.left),
-    center: color(a.center, b.center, c.center),
-    right: color(a.right, b.right, c.right),
-  });
-  return {
-    top: edge(older.top, recent.top, current.top),
-    bottom: edge(older.bottom, recent.bottom, current.bottom),
-  };
 };

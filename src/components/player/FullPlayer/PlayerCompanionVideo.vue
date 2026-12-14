@@ -25,7 +25,7 @@ const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
 const viewport = ref<HTMLDivElement | null>(null);
 const visible = ref(false);
-const { ambientColors, framing, framingStyle, readyToReveal, updateSourceAspect } =
+const { edgeColors, framing, framingStyle, readyToReveal, updateSourceAspect } =
   useCompanionVideoFraming(
     element,
     viewport,
@@ -224,20 +224,18 @@ onBeforeUnmount(() => element.value?.pause());
     :class="{ 'video-viewport-visible': visible && readyToReveal }"
     :style="framingStyle"
   >
-    <template v-if="ambientColors">
-      <div
-        v-for="(colors, edge) in ambientColors"
-        :key="edge"
-        class="video-ambient absolute inset-x-0"
-        :class="`video-ambient-${edge}`"
-        :style="{
-          '--companion-glow-left': `rgb(${colors.left.join(' ')})`,
-          '--companion-glow-center': `rgb(${colors.center.join(' ')})`,
-          '--companion-glow-right': `rgb(${colors.right.join(' ')})`,
-        }"
-        aria-hidden="true"
-      />
-    </template>
+    <div
+      v-for="(colors, edge) in edgeColors"
+      :key="edge"
+      class="video-ambient absolute inset-x-0"
+      :class="`video-ambient-${edge}`"
+      :style="{
+        '--companion-glow-left': colors.left,
+        '--companion-glow-center': colors.center,
+        '--companion-glow-right': colors.right,
+      }"
+      aria-hidden="true"
+    />
     <div class="video-frame relative overflow-hidden">
       <video
         ref="element"
@@ -304,9 +302,9 @@ onBeforeUnmount(() => element.value?.pause());
     transparent
   );
   transition:
-    --companion-glow-left 380ms ease-out,
-    --companion-glow-center 380ms ease-out,
-    --companion-glow-right 380ms ease-out;
+    --companion-glow-left 650ms ease-in-out,
+    --companion-glow-center 650ms ease-in-out,
+    --companion-glow-right 650ms ease-in-out;
 }
 
 .video-ambient-top {

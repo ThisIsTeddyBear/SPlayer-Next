@@ -151,7 +151,7 @@ defineExpose({ setCurrentTime, freeze, resume });
 @media (prefers-reduced-motion: no-preference) {
   .video-caption :deep(.lp-line.active:not(.lp-line.active ~ .lp-line.active) > .lp-content > *),
   .video-caption :deep(.amll-compact-active > .amll-compact-line > *) {
-    animation: video-caption-fade-in 260ms ease-out;
+    animation: video-caption-fade-in 120ms ease-out;
   }
 }
 
