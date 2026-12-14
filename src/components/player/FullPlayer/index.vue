@@ -522,11 +522,14 @@ const toggleLyric = (): void => {
           </div>
           <!-- 播放队列 -->
           <div
-            class="absolute inset-y-0 right-0 pl-4 py-6 flex items-center"
-            :class="status.fullQueueOpen ? '' : 'pointer-events-none'"
+            class="absolute inset-y-0 flex"
+            :class="[
+              companionVideo ? 'video-queue' : 'right-0 items-center py-6 pl-4',
+              status.fullQueueOpen ? '' : 'pointer-events-none',
+            ]"
             :style="{
               width: companionVideo
-                ? 'min(90%, 420px)'
+                ? undefined
                 : fullscreenCover
                   ? '50%'
                   : `calc(100% - ${coverWidth})`,
@@ -540,10 +543,10 @@ const toggleLyric = (): void => {
             >
               <div
                 v-if="status.fullQueueOpen"
-                class="w-full h-full"
-                :class="companionVideo ? 'rounded-xl bg-[#12141a]/95 p-4' : ''"
+                class="w-full"
+                :class="companionVideo ? 'video-queue-card' : 'h-full'"
               >
-                <QueuePanel @close="status.fullQueueOpen = false" />
+                <QueuePanel :compact="!!companionVideo" @close="status.fullQueueOpen = false" />
               </div>
             </Transition>
           </div>
@@ -748,6 +751,26 @@ const toggleLyric = (): void => {
 
 .video-mode .player-main-area {
   bottom: var(--video-transport-height);
+}
+
+.video-queue {
+  --video-queue-inset: clamp(12px, 1.5vw, 24px);
+  right: var(--video-queue-inset);
+  width: min(360px, calc(100% - 2 * var(--video-queue-inset)));
+  align-items: flex-end;
+  padding-block: 12px;
+}
+
+.video-queue-card {
+  display: flex;
+  flex-direction: column;
+  max-height: min(100%, 30rem);
+  overflow: hidden;
+  padding: 12px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 12px;
+  background: rgb(18 20 26 / 0.96);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
 }
 
 .video-lyrics {
