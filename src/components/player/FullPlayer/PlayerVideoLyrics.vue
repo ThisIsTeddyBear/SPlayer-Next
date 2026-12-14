@@ -25,12 +25,14 @@ const primary = computed(() => getLineText(line.value));
 const sweep = computed(
   () => !!line.value && settings.lyric.enableWordHighlight && hasLyricWordTiming(line.value),
 );
-const secondary = computed(() => {
+const secondary = computed<{ text: string; language?: string } | undefined>(() => {
   const original = primary.value.trim();
   const translation = line.value?.translatedLyric.trim();
-  if (settings.lyric.showTranslation && translation && translation !== original) return translation;
+  if (settings.lyric.showTranslation && translation && translation !== original) {
+    return { text: translation };
+  }
   const reading = showRomanization.value ? getLineRomaji(line.value).trim() : "";
-  return reading === original ? "" : reading;
+  return reading && reading !== original ? { text: reading, language: "und-Latn" } : undefined;
 });
 
 let lyricTime = 0;
@@ -80,13 +82,21 @@ defineExpose({ setCurrentTime });
 
 <template>
   <div v-if="line" class="video-caption pointer-events-none text-center">
-    <p ref="primaryRef" class="caption-line" :class="{ 'caption-sweep': sweep }" dir="auto">
+    <p
+      ref="primaryRef"
+      class="caption-line"
+      :class="{ 'caption-sweep': sweep }"
+      :lang="line.language"
+      dir="auto"
+    >
       <template v-if="sweep">
         <span v-for="(word, index) in line.words" :key="index">{{ getWordText(word) }}</span>
       </template>
       <template v-else>{{ primary }}</template>
     </p>
-    <p v-if="secondary" class="caption-secondary" dir="auto">{{ secondary }}</p>
+    <p v-if="secondary" class="caption-secondary" :lang="secondary.language" dir="auto">
+      {{ secondary.text }}
+    </p>
   </div>
 </template>
 
@@ -94,39 +104,59 @@ defineExpose({ setCurrentTime });
 .video-caption {
   width: fit-content;
   max-width: min(88%, 52rem);
-  color: #fff;
-  font-weight: 600;
+  color: var(--lp-color, #fff);
+  text-shadow: 0 1px 2px #000, 0 2px 10px rgb(0 0 0 / 0.85);
 }
 
 .caption-line {
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(1rem, min(1.62vw, 3.2vh), 1.7rem);
-  line-height: 1.2;
+  font-size: clamp(0.95rem, min(1.5vw, 3vh), 1.6rem);
+  line-height: 1.25;
   white-space: pre-wrap;
   text-wrap: balance;
 }
 
 .caption-sweep > span {
-  color: transparent;
-  background: linear-gradient(
-    var(--caption-direction, 90deg),
-    var(--video-accent) var(--caption-progress, 0%),
-    #fff var(--caption-progress, 0%)
+  display: inline-block;
+  max-width: 100%;
+  padding-block: 0.2em;
+  margin-block: -0.2em;
+  --caption-feather-end: calc(var(--caption-progress, 0%) * 1.14);
+  mask-image: linear-gradient(
+    var(--caption-direction, to right),
+    #000 calc(var(--caption-feather-end) - 14%),
+    rgb(0 0 0 / 0.65) var(--caption-feather-end)
   );
-  background-clip: text;
 }
 
 .caption-line:dir(rtl) {
-  --caption-direction: 270deg;
+  --caption-direction: to left;
 }
 
 .caption-secondary {
   margin: 0.18em 0 0;
-  color: rgb(255 255 255 / 0.76);
-  font-size: clamp(0.75rem, min(1vw, 2vh), 1rem);
+  color: color-mix(in srgb, var(--lp-color, #fff) 76%, transparent);
+  font-size: clamp(0.72rem, min(0.94vw, 1.9vh), 0.94rem);
+  font-weight: 500;
   line-height: 1.3;
   overflow-wrap: anywhere;
   text-wrap: balance;
+}
+
+.video-caption [lang]:lang(zh) {
+  font-family: var(--lyric-font-zh, inherit);
+}
+
+.video-caption [lang]:lang(ja) {
+  font-family: var(--lyric-font-ja, inherit);
+}
+
+.video-caption [lang]:lang(ko) {
+  font-family: var(--lyric-font-ko, inherit);
+}
+
+.video-caption [lang]:lang(und-Latn) {
+  font-family: var(--lyric-font-latin, inherit);
 }
 </style>

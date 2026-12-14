@@ -207,6 +207,14 @@ const lyricFontSize = computed(() =>
     ? `calc(${settings.lyric.fontSize} / 1080 * 100vh)`
     : `${settings.lyric.fontSize}px`,
 );
+const lyricTypography = computed(() => ({
+  fontWeight: String(settings.lyric.fontWeight),
+  fontFamily: settings.lyric.fontFamily || undefined,
+  "--lyric-font-zh": settings.lyric.fontFamilyChinese || undefined,
+  "--lyric-font-ja": settings.lyric.fontFamilyJapanese || undefined,
+  "--lyric-font-ko": settings.lyric.fontFamilyKorean || undefined,
+  "--lyric-font-latin": settings.lyric.fontFamilyLatin || undefined,
+}));
 
 const { immersive, onPlayerMouseEnter, onPlayerMouseLeave, onMainMove, onBarEnter, onBarLeave } =
   useImmersiveMode(contentMounted, isVideoMode, keepVideoControlsVisible);
@@ -433,12 +441,7 @@ const toggleLyric = (): void => {
               :class="media.lyricSyncPicking ? 'cursor-crosshair' : ''"
               :style="{
                 fontSize: lyricFontSize,
-                fontWeight: String(settings.lyric.fontWeight),
-                fontFamily: settings.lyric.fontFamily || undefined,
-                '--lyric-font-zh': settings.lyric.fontFamilyChinese || undefined,
-                '--lyric-font-ja': settings.lyric.fontFamilyJapanese || undefined,
-                '--lyric-font-ko': settings.lyric.fontFamilyKorean || undefined,
-                '--lyric-font-latin': settings.lyric.fontFamilyLatin || undefined,
+                ...lyricTypography,
                 mixBlendMode: settings.lyric.lyricBlendMode,
               }"
             >
@@ -549,6 +552,7 @@ const toggleLyric = (): void => {
           v-if="companionVideo && showLyric && hasLyric && !status.fullQueueOpen"
           ref="videoLyricRef"
           class="video-lyrics"
+          :style="lyricTypography"
         />
         <!-- 底栏 -->
         <div
@@ -738,7 +742,7 @@ const toggleLyric = (): void => {
 .video-mode {
   --video-accent: color-mix(in srgb, rgb(var(--s-cover-singer-0, 239 239 239)) 70%, #8ac8ff);
   --video-transport-height: 78px;
-  --video-caption-edge: clamp(16px, 3.2vh, 36px);
+  --video-caption-edge: clamp(16px, 2.8vh, 32px);
   --s-cover: 247 248 252;
 }
 
@@ -749,14 +753,26 @@ const toggleLyric = (): void => {
 .video-lyrics {
   position: absolute;
   z-index: 4;
+  isolation: isolate;
   right: 0;
   bottom: calc(var(--video-transport-height) + 3px);
   left: 0;
   margin-inline: auto;
-  padding: 0.28rem 0.72rem;
-  border-radius: 8px;
-  background: rgb(0 0 0 / 0.65);
+  padding: 0.24rem 0.72rem;
   transition: transform 200ms ease;
+}
+
+.video-lyrics::before {
+  position: absolute;
+  z-index: -1;
+  inset: -0.16rem -0.55rem;
+  background: radial-gradient(
+    ellipse at center,
+    rgb(0 0 0 / 0.64) 32%,
+    rgb(0 0 0 / 0.34) 66%,
+    transparent
+  );
+  content: "";
 }
 
 .video-transport {
