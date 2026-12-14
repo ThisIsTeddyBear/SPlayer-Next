@@ -523,9 +523,12 @@
     "noLyrics": "No lyrics available",
     "companionVideo": {
       "toggle": "Companion video",
-      "timeline": "Highlighted sections have synced video.",
+      "timeline": "Bright sections have synced video. Dimmer sections extend video between or near matches.",
       "noMatch": "No matching video sections of at least {seconds} seconds were found.",
-      "playFailed": "Could not play this companion video."
+      "playFailed": "Could not play this companion video.",
+      "resync": "Re-sync video",
+      "resynced": "Video sync updated.",
+      "resyncFailed": "Could not refresh video sync."
     },
     "bitPerfectActive": "Bit-perfect active",
     "copyLyric": {

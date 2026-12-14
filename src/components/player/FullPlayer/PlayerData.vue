@@ -19,10 +19,12 @@ const props = withDefaults(
     align?: "center" | "left" | "right";
     /** 简单模式 */
     simple?: boolean;
+    compact?: boolean;
   }>(),
   {
     align: "center",
     simple: false,
+    compact: false,
   },
 );
 
@@ -132,8 +134,42 @@ const alignItems = computed(() => {
 </script>
 
 <template>
+  <div v-if="compact && displayTrack" class="flex min-w-0 flex-col items-start text-left">
+    <div class="max-w-full truncate text-sm font-semibold" :title="displayTrack.title">
+      {{ displayTrack.title }}
+    </div>
+    <div
+      v-if="artists.length"
+      class="max-w-full flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs text-cover/75 [scrollbar-width:none]"
+    >
+      <template v-for="(artist, index) in artists" :key="artist.id ?? index">
+        <span v-if="index" aria-hidden="true" class="text-cover/45">/</span>
+        <button
+          v-if="isArtistLinkable(artist)"
+          type="button"
+          class="shrink-0 cursor-pointer border-0 bg-transparent hover:text-cover hover:underline focus-visible:text-cover focus-visible:underline"
+          @click="goToResource(artistTarget(artist))"
+        >
+          {{ artist.name }}
+        </button>
+        <span v-else>{{ artist.name }}</span>
+      </template>
+    </div>
+    <button
+      v-if="isAlbumLinkable"
+      type="button"
+      class="max-w-full truncate cursor-pointer border-0 bg-transparent text-left text-xs text-cover/65 hover:text-cover hover:underline focus-visible:text-cover focus-visible:underline"
+      :title="albumText"
+      @click="goToResource(albumTarget)"
+    >
+      {{ albumText }}
+    </button>
+    <div v-else-if="albumText" class="max-w-full truncate text-xs text-cover/65" :title="albumText">
+      {{ albumText }}
+    </div>
+  </div>
   <div
-    v-if="displayTrack"
+    v-else-if="displayTrack"
     class="w-full flex flex-col gap-[0.5em] overflow-hidden px-2"
     style="font-size: clamp(12px, calc(14 / 1080 * 100vh), 16px)"
     :class="alignItems"

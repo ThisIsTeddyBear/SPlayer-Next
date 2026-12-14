@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
-import { getWordSweepProgress, pickPrimaryIndex } from "@shared/utils/lyricSync";
-import { getLineRomaji, getWordText } from "@shared/utils/lyrics";
+import {
+  getWordSweepProgress,
+  hasLyricWordTiming,
+  pickPrimaryIndex,
+} from "@shared/utils/lyricSync";
+import { getLineRomaji, getLineText, getWordText } from "@shared/utils/lyrics";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 
@@ -17,12 +21,16 @@ const showRomanization = computed(() =>
     ? settings.lyric.amllShowLineRomanization || settings.lyric.amllShowWordRomanization
     : settings.lyric.showRomanization,
 );
+const primary = computed(() => getLineText(line.value));
+const sweep = computed(
+  () => !!line.value && settings.lyric.enableWordHighlight && hasLyricWordTiming(line.value),
+);
 const secondary = computed(() => {
-  if (settings.lyric.showTranslation && line.value?.translatedLyric) {
-    return line.value.translatedLyric;
-  }
-  if (showRomanization.value) return getLineRomaji(line.value);
-  return "";
+  const original = primary.value.trim();
+  const translation = line.value?.translatedLyric.trim();
+  if (settings.lyric.showTranslation && translation && translation !== original) return translation;
+  const reading = showRomanization.value ? getLineRomaji(line.value).trim() : "";
+  return reading === original ? "" : reading;
 });
 
 let lyricTime = 0;
@@ -30,7 +38,7 @@ let words: NodeListOf<HTMLSpanElement> | undefined;
 let progress: number[] = [];
 
 const paintWords = (): void => {
-  if (!settings.lyric.enableWordHighlight || !line.value || !words) return;
+  if (!sweep.value || !line.value || !words) return;
   const current = line.value;
   for (let i = 0; i < words.length; i++) {
     const value = Math.round(
@@ -45,21 +53,22 @@ const paintWords = (): void => {
 
 /** 只在切换句子时更新 Vue 状态，逐字进度直接绘制到当前行。 */
 const setCurrentTime = (ms: number): void => {
+  const timeChanged = lyricTime !== ms;
   lyricTime = ms;
   const current = lines.value[pickPrimaryIndex(lines.value, ms)];
   const active = current && ms < current.endTime ? current : undefined;
   if (active !== line.value) {
     words = undefined;
     line.value = active;
-  } else {
+  } else if (timeChanged) {
     paintWords();
   }
 };
 
 watch(
-  [line, () => settings.lyric.enableWordHighlight],
+  [line, sweep],
   () => {
-    words = primaryRef.value?.querySelectorAll("span");
+    words = sweep.value ? primaryRef.value?.querySelectorAll("span") : undefined;
     progress = [];
     paintWords();
   },
@@ -71,13 +80,11 @@ defineExpose({ setCurrentTime });
 
 <template>
   <div v-if="line" class="video-caption pointer-events-none text-center">
-    <p
-      ref="primaryRef"
-      class="caption-line"
-      :class="{ 'caption-sweep': settings.lyric.enableWordHighlight }"
-      dir="auto"
-    >
-      <span v-for="(word, index) in line.words" :key="index">{{ getWordText(word) }}</span>
+    <p ref="primaryRef" class="caption-line" :class="{ 'caption-sweep': sweep }" dir="auto">
+      <template v-if="sweep">
+        <span v-for="(word, index) in line.words" :key="index">{{ getWordText(word) }}</span>
+      </template>
+      <template v-else>{{ primary }}</template>
     </p>
     <p v-if="secondary" class="caption-secondary" dir="auto">{{ secondary }}</p>
   </div>
@@ -85,17 +92,17 @@ defineExpose({ setCurrentTime });
 
 <style scoped>
 .video-caption {
-  width: min(88%, 72rem);
+  width: fit-content;
+  max-width: min(88%, 52rem);
   color: #fff;
-  font-weight: 650;
-  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.94));
+  font-weight: 600;
 }
 
 .caption-line {
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(1rem, min(2.35vw, 4.6vh), 2.45rem);
-  line-height: 1.24;
+  font-size: clamp(1rem, min(1.62vw, 3.2vh), 1.7rem);
+  line-height: 1.2;
   white-space: pre-wrap;
   text-wrap: balance;
 }
@@ -115,9 +122,9 @@ defineExpose({ setCurrentTime });
 }
 
 .caption-secondary {
-  margin: 0.28em 0 0;
-  color: rgb(255 255 255 / 0.8);
-  font-size: clamp(0.75rem, min(1.25vw, 2.9vh), 1.25rem);
+  margin: 0.18em 0 0;
+  color: rgb(255 255 255 / 0.76);
+  font-size: clamp(0.75rem, min(1vw, 2vh), 1rem);
   line-height: 1.3;
   overflow-wrap: anywhere;
   text-wrap: balance;

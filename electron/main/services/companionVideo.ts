@@ -31,7 +31,9 @@ interface PreparedVideo {
 }
 
 let prepared: PreparedVideo | undefined;
-let pending: { generation: number; promise: Promise<CompanionVideo | null> } | undefined;
+let pending:
+  | { generation: number; refresh: boolean; promise: Promise<CompanionVideo | null> }
+  | undefined;
 
 /** 同时检查文件身份和修改时间，替换文件或保留 mtime 的编辑也会使缓存失效。 */
 const fileVersion = ({ dev, ino, size, mtimeMs, ctimeMs }: Stats): string =>
@@ -77,6 +79,7 @@ export const hasCompanionVideo = async (): Promise<boolean> => {
 const matchVideo = async (
   audioPath: string,
   generation: number,
+  refresh: boolean,
 ): Promise<CompanionVideo | null> => {
   const file = await findVideo(audioPath);
   if (!file || !isCurrentPlaybackLoad(generation)) return null;
@@ -90,7 +93,8 @@ const matchVideo = async (
     .update(JSON.stringify([path.normalize(audioPath), videoPath]))
     .digest("hex");
   const fileVersions = `${audioVersion}|${videoVersion}`;
-  let segments = getCachedCompanionVideoSegments(pairKey, fileVersions);
+  const cached = getCachedCompanionVideoSegments(pairKey, fileVersions);
+  let segments = refresh ? undefined : cached;
 
   if (segments === undefined) {
     const cacheGeneration = getCompanionVideoCacheGeneration();
@@ -105,6 +109,8 @@ const matchVideo = async (
     if (fileVersion(currentAudio) !== audioVersion || fileVersion(currentVideo) !== videoVersion) {
       return null;
     }
+    // 重新匹配没有可播放片段时保留已有结果。
+    if (refresh && !segments.length && cached?.length) return null;
     setCachedCompanionVideoSegments(pairKey, fileVersions, segments, cacheGeneration);
   }
 
@@ -114,18 +120,18 @@ const matchVideo = async (
   return { url, segments };
 };
 
-export const prepareCompanionVideo = async (): Promise<CompanionVideo | null> => {
+export const prepareCompanionVideo = async (refresh = false): Promise<CompanionVideo | null> => {
   const audioPath = getCompanionAudioPath();
   const generation = getPlaybackGeneration();
   if (!audioPath) return null;
 
   while (pending) {
-    if (pending.generation === generation) return pending.promise;
+    if (pending.generation === generation && (!refresh || pending.refresh)) return pending.promise;
     await pending.promise;
     if (!isCurrentPlaybackLoad(generation)) return null;
   }
 
-  const promise = matchVideo(audioPath, generation)
+  const promise = matchVideo(audioPath, generation, refresh)
     .catch((error) => {
       playerLog.warn("Companion video matching failed", error);
       return null;
@@ -133,7 +139,7 @@ export const prepareCompanionVideo = async (): Promise<CompanionVideo | null> =>
     .finally(() => {
       pending = undefined;
     });
-  pending = { generation, promise };
+  pending = { generation, refresh, promise };
   return promise;
 };
 

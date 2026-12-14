@@ -10,15 +10,19 @@ import IconLucideClock from "~icons/lucide/clock";
 import IconLucideRepeat2 from "~icons/lucide/repeat-2";
 import IconLucideRadio from "~icons/lucide/radio";
 import IconLucideAudioWaveform from "~icons/lucide/audio-waveform";
+import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 
 const props = withDefaults(
   defineProps<{
     /** 是否使用封面主题 */
     cover?: boolean;
-    hideSecondary?: boolean;
+    videoSyncAvailable?: boolean;
+    videoSyncPending?: boolean;
   }>(),
-  { cover: false },
+  { cover: false, videoSyncAvailable: false, videoSyncPending: false },
 );
+
+const emit = defineEmits<{ resyncVideo: [] }>();
 
 const { t } = useI18n();
 const status = useStatusStore();
@@ -27,12 +31,6 @@ const { isDesktopLyricOpen } = storeToRefs(settings);
 
 const buttonType = computed<"default" | "cover">(() => (props.cover ? "cover" : "default"));
 const mutedClass = computed(() => (props.cover ? "text-cover/50" : "text-on-surface-variant"));
-const secondaryClass = computed(() =>
-  props.hideSecondary
-    ? "opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto"
-    : "opacity-100",
-);
-
 const lyricButtonType = computed(() =>
   isDesktopLyricOpen.value ? (props.cover ? "cover" : "primary") : buttonType.value,
 );
@@ -73,6 +71,13 @@ const moreMenuItems = computed<DropdownMenuItem[]>(() => [
   { key: "speed", label: t("speed.title"), icon: IconLucideGauge },
   { key: "abLoop", label: t("abLoop.title"), icon: IconLucideRepeat2 },
   { key: "autoClose", label: t("autoClose.title"), icon: IconLucideClock },
+  {
+    key: "resyncVideo",
+    label: t("player.companionVideo.resync"),
+    icon: IconLucideRefreshCw,
+    show: props.videoSyncAvailable,
+    disabled: props.videoSyncPending,
+  },
 ]);
 
 const onMoreMenuSelect = (key: string): void => {
@@ -81,19 +86,14 @@ const onMoreMenuSelect = (key: string): void => {
   else if (key === "speed") speedOpen.value = true;
   else if (key === "abLoop") abLoopOpen.value = true;
   else if (key === "autoClose") autoCloseOpen.value = true;
+  else if (key === "resyncVideo") emit("resyncVideo");
 };
 </script>
 
 <template>
   <div class="flex items-center gap-1">
     <!-- 在线音质 -->
-    <div
-      v-if="settings.appearance.showQualitySwitch"
-      class="toolbar-quality transition-opacity"
-      :class="secondaryClass"
-    >
-      <QualityControl :cover="cover" />
-    </div>
+    <QualityControl v-if="settings.appearance.showQualitySwitch" :cover="cover" />
     <div class="toolbar-volume flex">
       <SPopover trigger="hover" side="top" :cover="cover" content-class="px-3 pb-2 pt-3">
         <template #trigger>
@@ -134,10 +134,7 @@ const onMoreMenuSelect = (key: string): void => {
         </div>
       </SPopover>
     </div>
-    <div
-      class="toolbar-secondary flex items-center gap-1 transition-opacity"
-      :class="secondaryClass"
-    >
+    <div class="flex items-center gap-1">
       <SButton
         :type="lyricButtonType"
         :variant="isDesktopLyricOpen ? 'tertiary' : 'ghost'"

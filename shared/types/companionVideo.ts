@@ -7,6 +7,10 @@ export interface CompanionVideoSegment {
   videoStartMs: number;
 }
 
+export interface CompanionVideoContinuation extends CompanionVideoSegment {
+  videoRate: number;
+}
+
 export interface CompanionVideo {
   url: string;
   segments: CompanionVideoSegment[];

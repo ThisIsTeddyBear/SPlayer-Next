@@ -1,4 +1,5 @@
 import type { LyricLine } from "@shared/types/lyrics";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
 import { setMin } from "../utils/math";
 import { syncMainAndBackgroundLines } from "../utils/normalize";
 import { applyScrollPreroll } from "../utils/scroll-preroll";
@@ -361,7 +362,7 @@ export class LyricRenderer {
 
     // Reset internal state
     this.lines = processedLines;
-    this.hasWordTiming = processedLines.some((line) => line.words.length > 1);
+    this.hasWordTiming = processedLines.some(hasLyricWordTiming);
     this.activeLineIndex = -1;
     this.activeLineSet.clear();
     this.lastProcessedTime = -1;
@@ -670,7 +671,7 @@ export class LyricRenderer {
       }
     }
 
-    if (this.enableWordHighlight && this.lastProcessedTime >= 0) {
+    if (this.hasWordTiming && this.enableWordHighlight && this.lastProcessedTime >= 0) {
       const timeStr = String(this.lastProcessedTime);
       this.cachedTimeString = timeStr;
       for (const lineIdx of this.activeLineSet) {
@@ -992,7 +993,7 @@ export class LyricRenderer {
       if (this.processTime(playTime)) this.needsFullSync = true;
     }
 
-    if (this.enableWordHighlight && playTime >= 0) {
+    if (this.hasWordTiming && this.enableWordHighlight && playTime >= 0) {
       const timeStr = String(playTime);
       if (timeStr !== this.cachedTimeString) {
         this.cachedTimeString = timeStr;

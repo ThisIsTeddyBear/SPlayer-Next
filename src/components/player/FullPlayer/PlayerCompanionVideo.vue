@@ -1,27 +1,56 @@
 <script setup lang="ts">
-import type { CompanionVideo, CompanionVideoSegment } from "@shared/types/companionVideo";
+import type {
+  CompanionVideo,
+  CompanionVideoContinuation,
+  CompanionVideoSegment,
+} from "@shared/types/companionVideo";
+import { inferCompanionVideoContinuations } from "@shared/utils/companionVideoTimeline";
 import { isSeeking } from "@/core/player";
 import { getCurrentTime } from "@/services/playback";
 import { useStatusStore } from "@/stores/status";
 
+type PlaybackSegment = CompanionVideoSegment & { videoRate?: number };
+
 const props = defineProps<{ video: CompanionVideo }>();
-const emit = defineEmits<{ error: []; sectionChange: [active: boolean] }>();
+const emit = defineEmits<{
+  error: [];
+  sectionChange: [active: boolean];
+  continuationsChange: [ranges: CompanionVideoContinuation[]];
+}>();
 const status = useStatusStore();
 const visibility = useDocumentVisibility();
 const element = ref<HTMLVideoElement | null>(null);
 const visible = ref(false);
+const videoDurationMs = ref(0);
+const continuations = computed(() =>
+  inferCompanionVideoContinuations(props.video.segments, status.duration, videoDurationMs.value),
+);
+const playbackSegments = computed<PlaybackSegment[]>(() => [
+  ...props.video.segments,
+  ...continuations.value,
+]);
+const DRIFT_DEADBAND_MS = 50;
+const RESYNC_DRIFT_MS = 650;
+const RESYNC_CONFIRM_MS = 550;
+const RESYNC_COOLDOWN_MS = 1_800;
+
 let inVideoSection: boolean | undefined;
-let lastSegment: CompanionVideoSegment | undefined;
+let lastSegment: PlaybackSegment | undefined;
 let playPending = false;
 let wasPlayingOnScreen = false;
 let lastSeekRevision = status.seekRevision;
 let holdPausedFrame = false;
+let needsAlignment = true;
+let largeDriftSince: number | undefined;
+let lastAlignmentAt = -Infinity;
+let lastAlignmentTarget: number | undefined;
 
 /** 以无损音轨为时钟，命中片段时只校正静音视频。 */
 const syncVideo = (): void => {
   const video = element.value;
   const onScreen = visibility.value === "visible";
   const seekChanged = lastSeekRevision !== status.seekRevision;
+  if (seekChanged) needsAlignment = true;
   // 暂停时保留已显示的画面，避免音频时钟在片段边界重新锚定时来回切换封面。
   if (!status.isPaused || seekChanged) {
     holdPausedFrame = false;
@@ -32,11 +61,16 @@ const syncVideo = (): void => {
   lastSeekRevision = status.seekRevision;
 
   if (!onScreen) {
-    if (!status.isPaused || seekChanged) visible.value = false;
+    if (!status.isPaused || seekChanged) {
+      visible.value = false;
+      needsAlignment = true;
+    }
+    largeDriftSince = undefined;
     video?.pause();
     return;
   }
   if (holdPausedFrame) {
+    largeDriftSince = undefined;
     video?.pause();
     return;
   }
@@ -45,7 +79,7 @@ const syncVideo = (): void => {
   const segment =
     status.trackLoading || status.state === "stopped"
       ? undefined
-      : props.video.segments.find(
+      : playbackSegments.value.find(
           (item) => position >= item.audioStartMs && position < item.audioEndMs,
         );
   if (inVideoSection !== !!segment) {
@@ -55,29 +89,66 @@ const syncVideo = (): void => {
   if (!segment) {
     visible.value = false;
     lastSegment = undefined;
+    largeDriftSince = undefined;
     video?.pause();
     return;
   }
   if (!video || video.readyState === HTMLMediaElement.HAVE_NOTHING) return;
 
-  const target = (segment.videoStartMs + position - segment.audioStartMs) / 1000;
-  if (target >= video.duration) {
+  const segmentRate = segment.videoRate ?? 1;
+  const baseRate = status.speed * segmentRate;
+  const target = segment.videoStartMs + (position - segment.audioStartMs) * segmentRate;
+  if (target >= video.duration * 1000) {
     visible.value = false;
     video.pause();
     return;
   }
-  const segmentChanged = segment !== lastSegment;
-  if (segmentChanged) visible.value = false;
+  if (segment !== lastSegment) {
+    const previous = lastSegment;
+    const continuous =
+      previous &&
+      previous.audioEndMs === segment.audioStartMs &&
+      Math.abs(
+        previous.videoStartMs +
+          (previous.audioEndMs - previous.audioStartMs) * (previous.videoRate ?? 1) -
+          segment.videoStartMs,
+      ) < 1;
+    needsAlignment ||= !continuous;
+    lastSegment = segment;
+    largeDriftSince = undefined;
+  }
 
   const playing = status.isPlaying && !isSeeking();
   if (!playing) video.pause();
   if (video.seeking) return;
 
-  const drift = target - video.currentTime;
-  if (segmentChanged || Math.abs(drift) > (playing ? 0.24 : 0.045)) {
-    lastSegment = segment;
-    if (Math.abs(drift) > 0.015) {
-      video.currentTime = target;
+  const drift = target - video.currentTime * 1000;
+  const now = performance.now();
+  // 缓冲时不跳帧；只在偏差持续偏大且上次跳转已稳定后重新定位。
+  if (
+    playing &&
+    video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+    Math.abs(drift) >= RESYNC_DRIFT_MS
+  ) {
+    largeDriftSince ??= now;
+  } else {
+    largeDriftSince = undefined;
+  }
+  const needsRecovery =
+    largeDriftSince !== undefined &&
+    now - largeDriftSince >= RESYNC_CONFIRM_MS &&
+    now - lastAlignmentAt >= RESYNC_COOLDOWN_MS;
+  const pausedTargetChanged =
+    status.isPaused &&
+    (lastAlignmentTarget === undefined || Math.abs(target - lastAlignmentTarget) > 45);
+  if (needsAlignment || needsRecovery || pausedTargetChanged) {
+    needsAlignment = false;
+    lastAlignmentAt = now;
+    lastAlignmentTarget = target;
+    largeDriftSince = undefined;
+    if (Math.abs(drift) > 35) {
+      video.playbackRate = baseRate;
+      video.currentTime = target / 1000;
       return;
     }
   }
@@ -85,7 +156,10 @@ const syncVideo = (): void => {
   if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) visible.value = true;
   if (!playing) return;
 
-  video.playbackRate = status.speed * (1 + Math.max(-0.08, Math.min(0.08, drift * 0.5)));
+  const driftOutsideDeadband = Math.max(0, Math.abs(drift) - DRIFT_DEADBAND_MS);
+  const correction = Math.sign(drift) * Math.min(10, Math.round(driftOutsideDeadband / 30));
+  const rate = baseRate * (1 + correction / 100);
+  if (video.playbackRate !== rate) video.playbackRate = rate;
   if (video.paused && !playPending) {
     playPending = true;
     void video
@@ -106,11 +180,18 @@ watch(
     () => status.speed,
     () => status.trackLoading,
     () => status.seekRevision,
+    playbackSegments,
     visibility,
   ],
   syncVideo,
   { flush: "post", immediate: true },
 );
+const onDurationChange = (): void => {
+  const duration = element.value?.duration ?? 0;
+  videoDurationMs.value = Number.isFinite(duration) ? Math.floor(duration * 1000) : 0;
+  syncVideo();
+};
+watch(continuations, (ranges) => emit("continuationsChange", ranges), { immediate: true });
 onBeforeUnmount(() => element.value?.pause());
 </script>
 
@@ -123,8 +204,10 @@ onBeforeUnmount(() => element.value?.pause());
     muted
     playsinline
     preload="metadata"
-    @loadedmetadata="syncVideo"
+    @durationchange="onDurationChange"
+    @loadedmetadata="onDurationChange"
     @loadeddata="syncVideo"
+    @canplay="syncVideo"
     @seeked="syncVideo"
     @error="$emit('error')"
   />

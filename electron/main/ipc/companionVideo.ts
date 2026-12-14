@@ -11,5 +11,7 @@ import { ipcMain } from "./trusted";
 export const registerCompanionVideoIpc = (): void => {
   session.fromPartition(MAIN_PARTITION).protocol.handle(COMPANION_VIDEO_SCHEME, serveCompanionVideo);
   ipcMain.handle("player:hasCompanionVideo", hasCompanionVideo);
-  ipcMain.handle("player:prepareCompanionVideo", prepareCompanionVideo);
+  ipcMain.handle("player:prepareCompanionVideo", (_event, refresh: unknown) =>
+    prepareCompanionVideo(refresh === true),
+  );
 };

@@ -96,7 +96,8 @@ const api = {
     getSelectedDeviceName: () => ipcRenderer.invoke("player:getSelectedDeviceName"),
     getCoverRaw: () => ipcRenderer.invoke("player:getCoverRaw"),
     hasCompanionVideo: () => ipcRenderer.invoke("player:hasCompanionVideo"),
-    prepareCompanionVideo: () => ipcRenderer.invoke("player:prepareCompanionVideo"),
+    prepareCompanionVideo: (refresh?: boolean) =>
+      ipcRenderer.invoke("player:prepareCompanionVideo", refresh),
     readLyricFile: (filePath: string) => ipcRenderer.invoke("player:readLyricFile", filePath),
     syncPlayMode: (repeatMode: string, shuffleMode: string) =>
       ipcRenderer.send("player:syncPlayMode", repeatMode, shuffleMode),

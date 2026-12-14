@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { CompanionVideo } from "@shared/types/companionVideo";
+import type { CompanionVideo, CompanionVideoContinuation } from "@shared/types/companionVideo";
 import PlayerCompanionVideo from "./PlayerCompanionVideo.vue";
 import PlayerCover from "./PlayerCover.vue";
 
 defineProps<{ video: CompanionVideo }>();
-defineEmits<{ error: [] }>();
+defineEmits<{ error: []; continuationsChange: [ranges: CompanionVideoContinuation[]] }>();
 
 const loadOriginalCover = ref(false);
 
@@ -25,6 +25,7 @@ const onSectionChange = (active: boolean): void => {
     <PlayerCompanionVideo
       :video="video"
       @section-change="onSectionChange"
+      @continuations-change="$emit('continuationsChange', $event)"
       @error="$emit('error')"
     />
   </div>

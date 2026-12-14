@@ -201,7 +201,7 @@ export interface PlayerApi {
   getFadeDuration: () => Promise<IpcResponse<number>>;
   getCoverRaw: () => Promise<IpcResponse<string | null>>;
   hasCompanionVideo: () => Promise<boolean>;
-  prepareCompanionVideo: () => Promise<CompanionVideo | null>;
+  prepareCompanionVideo: (refresh?: boolean) => Promise<CompanionVideo | null>;
   readLyricFile: (filePath: string) => Promise<IpcResponse<string>>;
   reinit: () => Promise<IpcResponse>;
   setNormalizationEnabled: (enabled: boolean) => Promise<IpcResponse>;

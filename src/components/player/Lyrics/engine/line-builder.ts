@@ -4,6 +4,7 @@
 
 import type { LyricLine } from "@shared/types/lyrics";
 import { getLineText } from "@shared/utils/lyrics";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
 import {
   buildWordSpans,
   type WordAnimTarget,
@@ -48,8 +49,6 @@ export const buildLineElements = (
   const lineAnimTargets: WordAnimTarget[][] = new Array(lineCount);
   const isBgAbove: boolean[] = new Array(lineCount).fill(false);
   const singerLanes = new Map<string, number>();
-
-  const hasMultiWordLine = lines.some((line) => line.words.length > 1);
 
   // Background vocal lines: placed above if starting earlier than main, unless bgAlwaysBelow is set
   for (let i = 1; i < lineCount; i++) {
@@ -100,26 +99,28 @@ export const buildLineElements = (
     mainDiv.className = "lp-main";
     if (line.language) mainDiv.lang = line.language;
 
-    const isStatic =
-      (line.words.length === 0 || (line.words.length === 1 && !hasMultiWordLine)) &&
-      !(options.showRuby && line.words[0]?.ruby?.length);
-
-    if (isStatic) {
+    const wordTimed = hasLyricWordTiming(line);
+    const showRuby = options.showRuby && line.words.some((word) => word.ruby?.length);
+    if (!wordTimed && !showRuby) {
       mainDiv.appendChild(document.createTextNode(getLineText(line)));
+    } else {
+      const result = buildWordSpans(line.words, mainDiv, {
+        enableEmphasizeEffect: wordTimed && options.enableEmphasizeEffect,
+        emphasizeMinDuration: options.emphasizeMinDuration ?? 1000,
+        showRuby,
+      });
+      if (wordTimed) {
+        wordMeasurements[i] = result.measurements;
+        lineAnimTargets[i] = result.animTargets;
+      }
+    }
+    if (!wordTimed) {
       mainDiv.style.setProperty(
         "mask-image",
         "linear-gradient(rgba(0,0,0,var(--ba)),rgba(0,0,0,var(--ba)))",
       );
       wordMeasurements[i] = [];
       lineAnimTargets[i] = [];
-    } else {
-      const result = buildWordSpans(line.words, mainDiv, {
-        enableEmphasizeEffect: options.enableEmphasizeEffect,
-        emphasizeMinDuration: options.emphasizeMinDuration ?? 1000,
-        showRuby: options.showRuby,
-      });
-      wordMeasurements[i] = result.measurements;
-      lineAnimTargets[i] = result.animTargets;
     }
 
     const contentDiv = document.createElement("div");

@@ -1,5 +1,23 @@
 import type { LyricLine } from "@shared/types/lyrics";
 
+/** 判断歌词是否有独立的词时间戳，排除补齐的词和仅重复行时间的文本。 */
+export const hasLyricWordTiming = (line: LyricLine): boolean => {
+  let firstStart: number | undefined;
+  for (const word of line.words) {
+    if (
+      word.synthetic ||
+      !word.word.trim() ||
+      word.endTime <= word.startTime ||
+      (word.startTime === line.startTime && word.endTime === line.endTime)
+    ) {
+      continue;
+    }
+    if (firstStart === undefined) firstStart = word.startTime;
+    else if (word.startTime !== firstStart) return true;
+  }
+  return false;
+};
+
 /**
  * 选出「最新已开始」的行索引（startTime <= time 的最大下标）
  * 下一句一开始就切到下一句，不管上一句是否结束

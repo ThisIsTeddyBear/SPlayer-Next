@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
+import { getLineRomaji, getLineText } from "@shared/utils/lyrics";
 import {
   LyricPlayer as CoreLyricPlayer,
   type LyricLineMouseEvent,
@@ -81,6 +83,7 @@ const nextFrame = (): Promise<void> =>
 // Clean lyrics based on translation and romanization preferences
 const processedLyrics = computed(() => {
   if (!props.lyricLines) return [];
+  const wordTimed = props.lyricLines.some(hasLyricWordTiming);
   return props.lyricLines.map((line) => {
     const hasWordRoman = line.words?.some((word) => Boolean(word.romanWord?.trim())) ?? false;
     const showWordRomanForLine = props.showWordRomanization && hasWordRoman;
@@ -89,6 +92,13 @@ const processedLyrics = computed(() => {
       translatedLyric: props.showTranslation ? line.translatedLyric : "",
       romanLyric: props.showLineRomanization && !showWordRomanForLine ? line.romanLyric : "",
     };
+    // AMLL 以每行只有一个文本节点作为逐行歌词输入。
+    if (!wordTimed) {
+      const word = getLineText(line);
+      newLine.words = word ? [{ word, startTime: line.startTime, endTime: line.endTime }] : [];
+      if (showWordRomanForLine) newLine.romanLyric = getLineRomaji(line);
+      return newLine;
+    }
     if (line.words) {
       newLine.words = line.words.map((word) => {
         const newWord = { ...word };

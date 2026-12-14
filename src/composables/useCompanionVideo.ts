@@ -47,25 +47,36 @@ export const useCompanionVideo = () => {
     ++requestId;
   });
 
-  const toggle = async (): Promise<void> => {
-    if (video.value) {
-      video.value = null;
-      return;
-    }
+  const prepare = async (refresh: boolean): Promise<void> => {
     if (!available.value || matching.value) return;
 
     const request = requestId;
     matching.value = true;
-    const result = await window.api.player.prepareCompanionVideo().catch(() => null);
+    const result = await window.api.player.prepareCompanionVideo(refresh).catch(() => null);
     if (request !== requestId) return;
     matching.value = false;
-    video.value = result;
-    if (!result) {
+    if (result) {
+      video.value = result;
+      if (refresh) toast.success(t("player.companionVideo.resynced"));
+    } else if (refresh) {
+      toast.warning(t("player.companionVideo.resyncFailed"));
+    } else {
       toast.info(
         t("player.companionVideo.noMatch", { seconds: COMPANION_VIDEO_MIN_SEGMENT_MS / 1000 }),
       );
     }
   };
+
+  const toggle = async (): Promise<void> => {
+    if (matching.value) return;
+    if (video.value) {
+      video.value = null;
+      return;
+    }
+    await prepare(false);
+  };
+
+  const resync = (): Promise<void> => prepare(true);
 
   const onError = (): void => {
     if (!video.value) return;
@@ -73,5 +84,5 @@ export const useCompanionVideo = () => {
     toast.warning(t("player.companionVideo.playFailed"));
   };
 
-  return { available, matching, video, toggle, onError };
+  return { available, matching, video, toggle, resync, onError };
 };

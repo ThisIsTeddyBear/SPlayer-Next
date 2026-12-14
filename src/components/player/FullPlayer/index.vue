@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CompanionVideoContinuation } from "@shared/types/companionVideo";
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
@@ -51,6 +52,7 @@ const {
   matching: videoMatching,
   video: companionVideo,
   toggle: toggleCompanionVideo,
+  resync: resyncCompanionVideo,
   onError: onCompanionVideoError,
 } = useCompanionVideo();
 
@@ -59,23 +61,34 @@ const videoLyricRef = ref<InstanceType<typeof PlayerVideoLyrics>>();
 const lyricMounted = ref(false);
 const initialLyricTimeMs = ref(0);
 const visibility = useDocumentVisibility();
+const isVideoMode = computed(() => !!companionVideo.value);
+const videoContinuations = shallowRef<CompanionVideoContinuation[]>([]);
+const scrubbing = ref(false);
+const keyboardControls = ref(false);
+const keepVideoControlsVisible = computed(
+  () => isVideoMode.value && (scrubbing.value || status.fullQueueOpen),
+);
 
 /** 加载中的歌曲使用队列当前项兜底，避免全屏播放器出现空白。 */
 const displayTrack = computed(() => media.track ?? status.currentTrack);
 const hasLyric = computed(() => media.parsedLyric.length > 0 || media.lyricLoading);
 const hasTrack = computed(() => !!displayTrack.value);
 const useAmlLyrics = computed(() => settings.lyric.engine === "amll");
-const videoArtists = computed(() =>
-  displayTrack.value?.artists.map((artist) => artist.name).join(" / "),
-);
 const videoRanges = computed(() => {
   const total = duration.value;
   if (!companionVideo.value || total <= 0) return [];
-  return companionVideo.value.segments.flatMap(({ audioStartMs, audioEndMs }) => {
+  const matches = companionVideo.value.segments;
+  return [...matches, ...videoContinuations.value].flatMap((range, index) => {
+    const { audioStartMs, audioEndMs } = range;
     const start = Math.max(0, audioStartMs);
     const end = Math.min(total, audioEndMs);
     if (end <= start) return [];
-    return [{ left: `${(start / total) * 100}%`, width: `${((end - start) / total) * 100}%` }];
+    return [
+      {
+        style: { left: `${(start / total) * 100}%`, width: `${((end - start) / total) * 100}%` },
+        estimated: index >= matches.length,
+      },
+    ];
   });
 });
 
@@ -125,6 +138,7 @@ watch(visibility, (state) => {
 });
 
 watch(companionVideo, (video) => {
+  videoContinuations.value = [];
   if (!video) initialLyricTimeMs.value = getCurrentTime() + status.lyricOffsetMs;
 });
 
@@ -189,7 +203,22 @@ const lyricFontSize = computed(() =>
 );
 
 const { immersive, onPlayerMouseEnter, onPlayerMouseLeave, onMainMove, onBarEnter, onBarLeave } =
-  useImmersiveMode(isPlayerExpanded);
+  useImmersiveMode(isPlayerExpanded, isVideoMode, keepVideoControlsVisible);
+
+const onPointerActivity = (): void => {
+  keyboardControls.value = false;
+  onMainMove();
+};
+
+useEventListener(
+  "keydown",
+  (event) => {
+    if (!isVideoMode.value) return;
+    if (event.key === "Tab") keyboardControls.value = true;
+    onMainMove();
+  },
+  { capture: true },
+);
 
 const { isFullscreen, toggleFullscreen } = useWindowControls();
 
@@ -214,6 +243,7 @@ const collapse = (): void => {
 };
 
 const onSeekDragEnd = (value: number): void => {
+  scrubbing.value = false;
   player.seek(companionVideo.value ? value : snapToNearestLyric(value));
 };
 
@@ -257,19 +287,25 @@ const toggleLyric = (): void => {
         v-show="isPlayerExpanded"
         class="fixed inset-0 z-200 overflow-hidden text-cover"
         :class="[
-          companionVideo ? 'video-mode' : '',
+          {
+            'video-mode': isVideoMode,
+            'video-idle': isVideoMode && immersive,
+            'video-keyboard-controls': isVideoMode && keyboardControls,
+          },
           immersive && !companionVideo ? 'cursor-none [&_*]:!cursor-none' : '',
         ]"
         style="--lp-color: rgb(var(--s-cover))"
         @mouseenter="onPlayerMouseEnter"
         @mouseleave="onPlayerMouseLeave"
-        @mousemove="onMainMove"
+        @mousemove="onPointerActivity"
+        @pointerdown="onPointerActivity"
       >
         <!-- 背景 -->
         <PlayerVideoStage
           v-if="companionVideo"
           :key="companionVideo.url"
           :video="companionVideo"
+          @continuations-change="videoContinuations = $event"
           @error="onCompanionVideoError"
         />
         <PlayerBackground v-else />
@@ -295,9 +331,9 @@ const toggleLyric = (): void => {
         />
         <!-- 顶栏 -->
         <div
-          class="absolute top-0 inset-x-0 h-14 z-10 app-drag-region transition-opacity duration-400 flex items-center justify-between px-3"
+          class="player-topbar absolute top-0 inset-x-0 h-14 z-10 app-drag-region transition-opacity duration-400 flex items-center justify-between px-3"
           :class="
-            immersive
+            immersive && !isVideoMode
               ? 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto'
               : 'opacity-100'
           "
@@ -510,8 +546,8 @@ const toggleLyric = (): void => {
         <div
           class="absolute bottom-0 inset-x-0 h-20 z-10 flex items-center gap-4 px-4 transition-opacity duration-400"
           :class="
-            companionVideo
-              ? { 'video-transport': true, 'video-transport-idle': immersive }
+            isVideoMode
+              ? 'video-transport'
               : immersive
                 ? 'opacity-0 pointer-events-none'
                 : 'opacity-100'
@@ -523,14 +559,7 @@ const toggleLyric = (): void => {
             <SButton type="cover" variant="ghost" size="large" circle @click="collapse">
               <template #icon><IconLucideChevronDown /></template>
             </SButton>
-            <div v-if="companionVideo && displayTrack" class="video-track-summary min-w-0">
-              <div class="truncate text-sm font-semibold" :title="displayTrack.title">
-                {{ displayTrack.title }}
-              </div>
-              <div v-if="videoArtists" class="truncate text-xs text-cover/65" :title="videoArtists">
-                {{ videoArtists }}
-              </div>
-            </div>
+            <PlayerData v-if="companionVideo" compact class="flex-1" />
             <SButton
               type="cover"
               variant="ghost"
@@ -658,17 +687,19 @@ const toggleLyric = (): void => {
                 :max="duration"
                 :step="100"
                 :always-show-thumb="!!companionVideo"
-                :track-height="companionVideo ? 6 : 4"
                 cover
                 class="flex-1"
+                @drag-start="scrubbing = true"
                 @drag-end="onSeekDragEnd"
+                @drag-cancel="scrubbing = false"
               >
                 <template v-if="videoRanges.length" #track-overlay>
                   <span
                     v-for="(range, index) in videoRanges"
                     :key="index"
                     class="video-range absolute inset-y-0 rounded-full"
-                    :style="range"
+                    :class="{ 'video-range-estimated': range.estimated }"
+                    :style="range.style"
                   />
                 </template>
               </SSlider>
@@ -681,7 +712,12 @@ const toggleLyric = (): void => {
             </div>
           </div>
           <div class="transport-tools flex-1 min-w-0 flex items-center justify-end">
-            <Toolbar cover :hide-secondary="!!companionVideo && immersive" />
+            <Toolbar
+              cover
+              :video-sync-available="videoAvailable"
+              :video-sync-pending="videoMatching"
+              @resync-video="resyncCompanionVideo"
+            />
           </div>
         </div>
       </div>
@@ -693,7 +729,8 @@ const toggleLyric = (): void => {
 <style scoped>
 .video-mode {
   --video-accent: color-mix(in srgb, rgb(var(--s-cover-singer-0, 239 239 239)) 70%, #8ac8ff);
-  --video-transport-height: clamp(90px, 11vh, 110px);
+  --video-transport-height: 78px;
+  --video-caption-edge: clamp(16px, 3.2vh, 36px);
   --s-cover: 247 248 252;
 }
 
@@ -705,21 +742,23 @@ const toggleLyric = (): void => {
   position: absolute;
   z-index: 4;
   right: 0;
-  bottom: calc(var(--video-transport-height) + 0.6rem);
+  bottom: calc(var(--video-transport-height) + 3px);
   left: 0;
   margin-inline: auto;
-  padding: 0.5rem clamp(8px, 3vw, 36px);
-  background: radial-gradient(ellipse at center, rgb(0 0 0 / 0.64), transparent 74%);
+  padding: 0.28rem 0.72rem;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.65);
+  transition: transform 200ms ease;
 }
 
 .video-transport {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
-  gap: 4px clamp(8px, 2vw, 24px);
+  gap: 1px clamp(8px, 2vw, 24px);
   height: var(--video-transport-height);
-  padding: 8px clamp(12px, 3vw, 48px) 12px;
-  background: linear-gradient(to top, rgb(5 6 9 / 0.98), rgb(5 6 9 / 0.82) 58%, transparent);
+  padding: 4px clamp(12px, 3vw, 48px) 8px;
+  background: linear-gradient(to top, #050609, rgb(5 6 9 / 0.76) 58%, transparent);
 }
 
 .video-transport .transport-center {
@@ -750,15 +789,34 @@ const toggleLyric = (): void => {
   background: var(--video-accent);
 }
 
-.video-transport .transport-left > :not(.video-track-summary),
-.video-transport .transport-playback > :is(:first-child, :last-child) {
-  transition: opacity 200ms ease;
+.video-range-estimated {
+  background: color-mix(in srgb, var(--video-accent) 43%, #272933);
 }
 
-.video-transport-idle .transport-left > :not(.video-track-summary, :focus-within),
-.video-transport-idle .transport-playback > :is(:first-child, :last-child):not(:focus-within) {
+.video-transport :deep(.s-slider-fill) {
+  background: rgb(var(--s-cover) / 0.7);
+}
+
+.video-idle :is(.player-topbar, .video-transport) {
   opacity: 0;
   pointer-events: none;
+}
+
+.video-idle .player-topbar {
+  -webkit-app-region: no-drag;
+}
+
+.video-idle.video-keyboard-controls :is(.player-topbar, .video-transport):focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.video-idle:not(.video-keyboard-controls:has(.video-transport:focus-within)) .video-lyrics {
+  transform: translateY(calc(var(--video-transport-height) - var(--video-caption-edge)));
+}
+
+.video-idle:not(.video-keyboard-controls:focus-within) {
+  cursor: none;
 }
 
 @media (max-width: 760px) {
@@ -787,6 +845,12 @@ const toggleLyric = (): void => {
 
   .video-transport .transport-seek {
     grid-row: 3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .video-mode :is(.player-topbar, .video-transport, .video-lyrics) {
+    transition: none;
   }
 }
 

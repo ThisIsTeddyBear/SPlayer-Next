@@ -57,11 +57,11 @@ afterEach(async () => {
   await rmdir(directory);
 });
 
-const prepare = async () => {
+const prepare = async (refresh = false) => {
   const { beginPlaybackLoad } = await import("./playbackTimeline");
   const { prepareCompanionVideo } = await import("./companionVideo");
   beginPlaybackLoad({ source: "local", path: audioPath });
-  return prepareCompanionVideo();
+  return prepareCompanionVideo(refresh);
 };
 
 it("reuses persisted ranges and rematches after either file changes", async () => {
@@ -94,4 +94,17 @@ it("retries analysis errors and remembers a completed result with no synced rang
   expect(await prepare()).toBeNull();
   expect(await prepare()).toBeNull();
   expect(matchCompanionVideo).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes cached ranges and preserves them when a later refresh finds no match", async () => {
+  expect((await prepare())?.segments).toEqual(segments);
+
+  const refreshed = [{ ...segments[0]!, videoStartMs: 1_500 }];
+  matchCompanionVideo.mockResolvedValueOnce(refreshed);
+  expect((await prepare(true))?.segments).toEqual(refreshed);
+
+  matchCompanionVideo.mockResolvedValueOnce([]);
+  expect(await prepare(true)).toBeNull();
+  expect((await prepare())?.segments).toEqual(refreshed);
+  expect(matchCompanionVideo).toHaveBeenCalledTimes(3);
 });
