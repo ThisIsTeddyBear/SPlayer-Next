@@ -287,7 +287,7 @@ onBeforeUnmount(() => element.value?.pause());
 }
 
 .video-ambient {
-  height: max(0px, calc((100cqh - 100cqw / var(--picture-aspect)) / 2));
+  height: max(0px, calc((100cqh - 100cqw / var(--picture-aspect)) / 2 + 1px));
   background: linear-gradient(
     to right,
     var(--companion-glow-left) 12%,
@@ -318,6 +318,7 @@ onBeforeUnmount(() => element.value?.pause());
 }
 
 .video-frame {
+  z-index: 1;
   width: min(100cqw, calc(100cqh * var(--picture-aspect)));
   aspect-ratio: var(--picture-aspect);
 }

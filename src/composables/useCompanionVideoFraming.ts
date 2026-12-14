@@ -9,6 +9,7 @@ import {
 
 const SAMPLE_WIDTH = 160;
 const SAMPLE_HEIGHT = 108;
+const CROP_EDGE_INSET = 0.5 / SAMPLE_HEIGHT;
 const AMBIENT_WIDTH = 32;
 const AMBIENT_HEIGHT = 24;
 const INITIAL_SAMPLE_INTERVAL_MS = 140;
@@ -36,7 +37,10 @@ export const useCompanionVideoFraming = (
   const { width, height } = useElementSize(viewport);
   const reducedMotion = usePreferredReducedMotion();
   const picture = computed(() => {
-    const { top = 0, bottom = 0 } = framing.value ?? {};
+    const { top: detectedTop = 0, bottom: detectedBottom = 0 } = framing.value ?? {};
+    // 采样行可能包含黑边和画面的混合像素，仅在已确认的黑边上避开半个采样行。
+    const top = detectedTop > 0 ? detectedTop + CROP_EDGE_INSET : 0;
+    const bottom = detectedBottom > 0 ? detectedBottom + CROP_EDGE_INSET : 0;
     const height = 1 - top - bottom;
     return { top, bottom, height, aspect: sourceAspect.value / height };
   });

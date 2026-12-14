@@ -1,162 +1,145 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
-import {
-  getWordSweepProgress,
-  hasLyricWordTiming,
-  pickPrimaryIndex,
-} from "@shared/utils/lyricSync";
-import { getLineRomaji, getLineText, getWordText } from "@shared/utils/lyrics";
+import { getLineRomaji, getLineText } from "@shared/utils/lyrics";
+import { getCurrentTime } from "@/services/playback";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
+import { useStatusStore } from "@/stores/status";
+import Lyrics from "@/components/player/Lyrics/index.vue";
+import AMLLLyrics from "@/components/player/Lyrics/AMLLLyrics.vue";
+import type { SpringParams } from "@/components/player/Lyrics/engine/spring";
+
+const props = defineProps<{ useAmll: boolean; springConfig: Partial<SpringParams> }>();
 
 const media = useMediaStore();
 const settings = useSettingsStore();
-const line = shallowRef<LyricLine>();
-const primaryRef = ref<HTMLElement>();
-const lines = computed(() =>
-  media.parsedLyric.filter((item) => !item.isBG && item.words.some((word) => word.word.trim())),
-);
-const showRomanization = computed(() =>
-  settings.lyric.engine === "amll"
-    ? settings.lyric.amllShowLineRomanization || settings.lyric.amllShowWordRomanization
-    : settings.lyric.showRomanization,
-);
-const primary = computed(() => getLineText(line.value));
-const sweep = computed(
-  () => !!line.value && settings.lyric.enableWordHighlight && hasLyricWordTiming(line.value),
-);
-const secondary = computed<{ text: string; language?: string } | undefined>(() => {
-  const original = primary.value.trim();
-  const translation = line.value?.translatedLyric.trim();
-  if (settings.lyric.showTranslation && translation && translation !== original) {
-    return { text: translation };
-  }
-  const reading = showRomanization.value ? getLineRomaji(line.value).trim() : "";
-  return reading && reading !== original ? { text: reading, language: "und-Latn" } : undefined;
+const status = useStatusStore();
+const renderer = ref<InstanceType<typeof Lyrics> | InstanceType<typeof AMLLLyrics>>();
+const initialTime = getCurrentTime() + status.lyricOffsetMs;
+
+const captionLines = computed<LyricLine[]>(() => {
+  const lyric = settings.lyric;
+  const showRomanization = props.useAmll
+    ? lyric.amllShowLineRomanization || lyric.amllShowWordRomanization
+    : lyric.showRomanization;
+  return media.parsedLyric.flatMap((line) => {
+    const text = getLineText(line).trim();
+    if (line.isBG || !text) return [];
+
+    const translation = lyric.showTranslation ? line.translatedLyric.trim() : "";
+    const translatedLyric = translation === text ? "" : translation;
+    const reading = showRomanization && !translatedLyric ? getLineRomaji(line).trim() : "";
+    return [
+      {
+        ...line,
+        alignment: "center",
+        translatedLyric,
+        romanLyric: reading === text ? "" : reading,
+      },
+    ];
+  });
 });
 
-let lyricTime = 0;
-let words: NodeListOf<HTMLSpanElement> | undefined;
-let progress: number[] = [];
-
-const paintWords = (): void => {
-  if (!sweep.value || !line.value || !words) return;
-  const current = line.value;
-  for (let i = 0; i < words.length; i++) {
-    const value = Math.round(
-      getWordSweepProgress(current.words[i], current.startTime, lyricTime) * 100,
-    );
-    if (progress[i] !== value) {
-      progress[i] = value;
-      words[i].style.setProperty("--caption-progress", `${value}%`);
-    }
-  }
+const setCurrentTime = (time: number, seeking?: boolean): void => {
+  renderer.value?.setCurrentTime(time, seeking);
 };
 
-/** 只在切换句子时更新 Vue 状态，逐字进度直接绘制到当前行。 */
-const setCurrentTime = (ms: number): void => {
-  const timeChanged = lyricTime !== ms;
-  lyricTime = ms;
-  const current = lines.value[pickPrimaryIndex(lines.value, ms)];
-  const active = current && ms < current.endTime ? current : undefined;
-  if (active !== line.value) {
-    words = undefined;
-    line.value = active;
-  } else if (timeChanged) {
-    paintWords();
-  }
-};
+const freeze = (): void => renderer.value?.freeze();
+const resume = (): void => renderer.value?.resume();
 
-watch(
-  [line, sweep],
-  () => {
-    words = sweep.value ? primaryRef.value?.querySelectorAll("span") : undefined;
-    progress = [];
-    paintWords();
-  },
-  { flush: "post" },
-);
-
-defineExpose({ setCurrentTime });
+defineExpose({ setCurrentTime, freeze, resume });
 </script>
 
 <template>
-  <div v-if="line" class="video-caption pointer-events-none text-center">
-    <p
-      ref="primaryRef"
-      class="caption-line"
-      :class="{ 'caption-sweep': sweep }"
-      :lang="line.language"
-      dir="auto"
-    >
-      <template v-if="sweep">
-        <span v-for="(word, index) in line.words" :key="index">{{ getWordText(word) }}</span>
-      </template>
-      <template v-else>{{ primary }}</template>
-    </p>
-    <p v-if="secondary" class="caption-secondary" :lang="secondary.language" dir="auto">
-      {{ secondary.text }}
-    </p>
+  <div class="video-caption pointer-events-none">
+    <AMLLLyrics
+      v-if="useAmll"
+      ref="renderer"
+      compact-caption
+      :lyric-lines="captionLines"
+      :initial-time="initialTime"
+      :playing="status.isPlaying"
+      :align-position="0.62"
+      :word-fade-width="settings.lyric.wordFadeWidth"
+      :hide-passed-lines="settings.lyric.hidePassedLines"
+      :enable-blur="settings.lyric.enableBlur"
+      :show-word-romanization="false"
+    />
+    <Lyrics
+      v-else
+      ref="renderer"
+      class="video-caption-engine"
+      :lyric-lines="captionLines"
+      :initial-time="initialTime"
+      :playing="status.isPlaying"
+      :align-position="0.62"
+      :word-fade-width="settings.lyric.wordFadeWidth"
+      :spring-config="springConfig"
+      :inactive-alpha="settings.lyric.inactiveAlpha"
+      :hide-passed-lines="settings.lyric.hidePassedLines"
+      :enable-blur="settings.lyric.enableBlur"
+      :enable-word-highlight="settings.lyric.enableWordHighlight"
+      :enable-float-animation="settings.lyric.enableFloatAnimation"
+      :enable-emphasize-effect="settings.lyric.enableEmphasizeEffect"
+      :min-interlude-gap="Infinity"
+    />
   </div>
 </template>
 
 <style scoped>
 .video-caption {
+  --lp-padding-x: 0.75rem;
+  --lp-line-padding: 0;
+  --lp-sub-font-size: max(0.58em, 0.72rem);
+  --lp-sub-active-opacity: 0.76;
+  font-size: clamp(0.95rem, min(calc(var(--video-lyric-font-size) * 0.65), 1.5vw, 3vh), 1.6rem);
+  text-align: center;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
+}
+
+.video-caption-engine {
+  --lp-duet-indent: 0px;
+  width: 100%;
+  height: 100%;
+}
+
+.video-caption :deep(.lp-line:not(.active)),
+.video-caption :deep(.lp-line.active ~ .lp-line.active),
+.video-caption :deep(.amll-compact-group:not(.amll-compact-active)),
+.video-caption :deep([data-amll-role="interlude-dot-container"]) {
+  visibility: hidden;
+}
+
+.video-caption :deep(.lp-content),
+.video-caption :deep(.amll-compact-line) {
   width: fit-content;
-  max-width: min(88%, 52rem);
-  color: var(--lp-color, #fff);
-  text-shadow: 0 1px 2px #000, 0 2px 10px rgb(0 0 0 / 0.85);
-}
-
-.caption-line {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: clamp(0.95rem, min(1.5vw, 3vh), 1.6rem);
-  line-height: 1.25;
-  white-space: pre-wrap;
-  text-wrap: balance;
-}
-
-.caption-sweep > span {
-  display: inline-block;
+  min-width: 0;
   max-width: 100%;
-  padding-block: 0.2em;
-  margin-block: -0.2em;
-  --caption-feather-end: calc(var(--caption-progress, 0%) * 1.14);
-  mask-image: linear-gradient(
-    var(--caption-direction, to right),
-    #000 calc(var(--caption-feather-end) - 14%),
-    rgb(0 0 0 / 0.65) var(--caption-feather-end)
-  );
+  margin-inline: auto;
+  padding: 0.24rem 0.72rem;
+  border-radius: 9px;
+  background: rgb(0 0 0 / 0.67);
+  text-align: center;
+  transform-origin: center;
+  pointer-events: none;
 }
 
-.caption-line:dir(rtl) {
-  --caption-direction: to left;
+.video-caption :deep(.amll-compact-line) {
+  margin-block: 0;
 }
 
-.caption-secondary {
-  margin: 0.18em 0 0;
-  color: color-mix(in srgb, var(--lp-color, #fff) 76%, transparent);
-  font-size: clamp(0.72rem, min(0.94vw, 1.9vh), 0.94rem);
-  font-weight: 500;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-  text-wrap: balance;
+.video-caption :deep(.amll-compact-group) {
+  align-items: center;
+  padding-block: 0;
 }
 
-.video-caption [lang]:lang(zh) {
-  font-family: var(--lyric-font-zh, inherit);
+.video-caption :deep(.lp-content::before) {
+  display: none;
 }
 
-.video-caption [lang]:lang(ja) {
-  font-family: var(--lyric-font-ja, inherit);
-}
-
-.video-caption [lang]:lang(ko) {
-  font-family: var(--lyric-font-ko, inherit);
-}
-
-.video-caption [lang]:lang(und-Latn) {
-  font-family: var(--lyric-font-latin, inherit);
+.video-caption :deep(.lp-line:not(.bg) .lp-content),
+.video-caption :deep(.lp-main),
+.video-caption :deep(.amll-compact-line *) {
+  pointer-events: none;
 }
 </style>

@@ -36,6 +36,7 @@ const props = withDefaults(
     initialTime?: number;
     /** Whether user is currently selecting a line for timing sync */
     syncPicking?: boolean;
+    compactCaption?: boolean;
   }>(),
   {
     playing: false,
@@ -48,6 +49,7 @@ const props = withDefaults(
     showWordRomanization: true,
     initialTime: 0,
     syncPicking: false,
+    compactCaption: false,
   },
 );
 
@@ -72,6 +74,14 @@ const contentVisible = ref(false);
 const isFrozen = ref(false);
 // Buffered lyrics during freeze
 let pendingLyrics: LyricLine[] | null = null;
+let captionWindow:
+  | {
+      groups: CoreLyricPlayer["currentLyricGroups"];
+      element: HTMLElement | null;
+      start: number;
+      end: number;
+    }
+  | undefined;
 // Page visibility tracking
 const isPageHidden = ref(false);
 // Previous hidden flag to detect resume moment
@@ -127,6 +137,10 @@ const handleLineClick = (event: Event) => {
 
 // Set html lang attribute on all main lyric lines
 const processLyricLanguage = (player = playerRef.value) => {
+  if (props.compactCaption) {
+    captionWindow?.element?.classList.remove("amll-compact-active");
+    captionWindow = undefined;
+  }
   const lyricGroups = player?.currentLyricGroups;
   if (!Array.isArray(lyricGroups) || lyricGroups.length === 0) return;
 
@@ -135,6 +149,10 @@ const processLyricLanguage = (player = playerRef.value) => {
       const lyricLine = line?.getLine();
       const lyricLineElement = line?.getElement();
       if (!lyricLine || !lyricLineElement) continue;
+      if (props.compactCaption && line === group.mainLine) {
+        lyricLineElement.classList.add("amll-compact-line");
+        lyricLineElement.parentElement?.classList.add("amll-compact-group");
+      }
 
       const lyricMainLineElement = lyricLineElement.firstChild;
       if (lyricMainLineElement instanceof HTMLElement) {
@@ -144,6 +162,42 @@ const processLyricLanguage = (player = playerRef.value) => {
       }
     }
   }
+};
+
+/** 紧凑视口只显示当前歌词组，保留引擎的入场位置和逐字动效。 */
+const updateCaptionGroup = (player: CoreLyricPlayer, time: number): void => {
+  const groups = player.currentLyricGroups;
+  if (
+    captionWindow &&
+    captionWindow.groups === groups &&
+    time >= captionWindow.start &&
+    time < captionWindow.end
+  ) {
+    return;
+  }
+
+  let element: HTMLElement | null = null;
+  let start = -Infinity;
+  let end = Infinity;
+  for (const group of groups) {
+    const line = group.mainLine.getLine();
+    if (time < line.startTime) {
+      end = line.startTime;
+      break;
+    }
+    if (time < line.endTime) {
+      element = group.mainLine.getElement().parentElement;
+      start = Math.max(start, line.startTime);
+      end = line.endTime;
+      break;
+    }
+    start = Math.max(start, line.endTime);
+  }
+  if (element !== captionWindow?.element) {
+    captionWindow?.element?.classList.remove("amll-compact-active");
+    element?.classList.add("amll-compact-active");
+  }
+  captionWindow = { groups, element, start, end };
 };
 
 /** Synchronize player configuration options */
@@ -242,7 +296,9 @@ onMounted(async () => {
     await nextFrame();
     if (playerRef.value !== player) return;
   }
-  player.setCurrentTime(getCurrentTime() + status.lyricOffsetMs, true);
+  const currentTime = getCurrentTime() + status.lyricOffsetMs;
+  player.setCurrentTime(currentTime, true);
+  if (props.compactCaption) updateCaptionGroup(player, currentTime);
   player.update(0);
   initialized.value = true;
   contentVisible.value = true;
@@ -337,7 +393,10 @@ watch(
 );
 
 const setCurrentTime = (time: number, isSeek?: boolean) => {
-  playerRef.value?.setCurrentTime(time, isSeek);
+  const player = playerRef.value;
+  if (!player) return;
+  player.setCurrentTime(time, isSeek);
+  if (props.compactCaption) updateCaptionGroup(player, time);
 };
 
 const freeze = () => {

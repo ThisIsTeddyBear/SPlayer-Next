@@ -102,8 +102,9 @@ const videoRanges = computed(() => {
 const { start: startTick, stop: stopTick } = usePlaybackTime((currentMs) => {
   if (!status.trackLoading && !media.lyricLoading) {
     const lyricMs = currentMs + status.lyricOffsetMs;
-    lyricRef.value?.setCurrentTime(lyricMs, player.isSeeking());
-    videoLyricRef.value?.setCurrentTime(lyricMs);
+    const seeking = player.isSeeking();
+    lyricRef.value?.setCurrentTime(lyricMs, seeking);
+    videoLyricRef.value?.setCurrentTime(lyricMs, seeking);
   }
 });
 
@@ -112,6 +113,7 @@ const onAfterEnter = () => {
   nextTick(() => {
     if (!isPlayerExpanded.value || visibility.value !== "visible") return;
     lyricRef.value?.resume();
+    videoLyricRef.value?.resume();
     startTick();
   });
 };
@@ -125,6 +127,7 @@ const onBeforeEnter = () => {
 /** 收起前 */
 const onBeforeLeave = () => {
   lyricRef.value?.freeze();
+  videoLyricRef.value?.freeze();
   stopTick();
 };
 
@@ -136,9 +139,11 @@ const onAfterLeave = () => {
 watch(visibility, (state) => {
   if (state === "visible" && isPlayerExpanded.value) {
     lyricRef.value?.resume();
+    videoLyricRef.value?.resume();
     startTick();
   } else {
     lyricRef.value?.freeze();
+    videoLyricRef.value?.freeze();
     stopTick();
   }
 });
@@ -553,9 +558,12 @@ const toggleLyric = (): void => {
         </div>
         <PlayerVideoLyrics
           v-if="companionVideo && showLyric && hasLyric && !status.fullQueueOpen"
+          :key="settings.lyric.engine"
           ref="videoLyricRef"
           class="video-lyrics"
-          :style="lyricTypography"
+          :style="{ ...lyricTypography, '--video-lyric-font-size': lyricFontSize }"
+          :use-amll="useAmlLyrics"
+          :spring-config="springConfig"
         />
         <!-- 底栏 -->
         <div
@@ -776,26 +784,13 @@ const toggleLyric = (): void => {
 .video-lyrics {
   position: absolute;
   z-index: 4;
-  isolation: isolate;
   right: 0;
-  bottom: calc(var(--video-transport-height) + 3px);
+  bottom: calc(var(--video-transport-height) - 4px);
   left: 0;
+  width: min(92%, 52rem);
+  height: clamp(4.25rem, 9vh, 6rem);
   margin-inline: auto;
-  padding: 0.24rem 0.72rem;
   transition: transform 200ms ease;
-}
-
-.video-lyrics::before {
-  position: absolute;
-  z-index: -1;
-  inset: -0.16rem -0.55rem;
-  background: radial-gradient(
-    ellipse at center,
-    rgb(0 0 0 / 0.64) 32%,
-    rgb(0 0 0 / 0.34) 66%,
-    transparent
-  );
-  content: "";
 }
 
 .video-transport {
