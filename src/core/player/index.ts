@@ -289,7 +289,8 @@ const loadTrack = async (
   media.setPlaybackContext(context);
   lyricLoader.beginLoad();
   resetForLoad(track.duration ?? 0);
-  void window.api.player.stop();
+  // 本地音源立即进入原生异步切歌，省去主进程同步等待旧解码线程退出。
+  if (track.source !== "local") void window.api.player.stop();
   let shouldSkip = false;
   try {
     const loaded = await loadTrackSourceWithFallback(

@@ -289,12 +289,14 @@ const applyCoverColors = (colors: CoverColorExtraction | null): void => {
  * 从图片 URL 提取主色并应用（不依赖 DOM 渲染）
  * 适用于启动时组件还未挂载的场景
  * http(s) URL 走主进程取字节构造 blob URL，避免跨域 canvas tainted
- * @param url - 封面图片 URL，传 null 清除颜色
+ * @param url - 封面图片 URL，null 清除颜色，undefined 等待封面并保留当前颜色
  */
-export const extractColorFromUrl = (url: string | null): void => {
+export const extractColorFromUrl = (url: string | null | undefined): void => {
   const theme = useThemeStore();
   const token = ++coverColorToken;
-  if (!url || (!theme.songThemeEnabled && !useSettingsStore().player.followCoverColor)) {
+  const enabled = theme.songThemeEnabled || useSettingsStore().player.followCoverColor;
+  if (enabled && url === undefined) return;
+  if (!enabled || !url) {
     applyCoverColors(null);
     return;
   }

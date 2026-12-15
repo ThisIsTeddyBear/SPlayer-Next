@@ -2,16 +2,18 @@
 import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { useThemeStore } from "@/stores/theme";
+import { useStatusStore } from "@/stores/status";
 import { extractColorFromUrl } from "@/utils/color";
 
 const settings = useSettingsStore();
 const media = useMediaStore();
 const theme = useThemeStore();
+const status = useStatusStore();
 
-// 只监听曲目和缩略图，暂停保留色板；清空与晚到封面都通过同一取色入口处理。
+// 音频加载期间缩略图可能尚未就绪，保留色板并使上一首未完成的取色失效。
 watch(
   [
-    () => media.track?.cover ?? null,
+    () => media.track?.cover || (media.track && status.trackLoading ? undefined : null),
     () => !!media.track,
     () => settings.player.followCoverColor,
     () => theme.songThemeEnabled,

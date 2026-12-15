@@ -116,12 +116,12 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       playback.setFftFrame(event.data.ldata, event.data.rdata);
       break;
     case "ended": {
-      await finishCurrentTrack();
+      if (!status.trackLoading) await finishCurrentTrack();
       break;
     }
     case "sourceError":
       // 音源失效（网络中断 / URL 过期）
-      await recoverFromSourceFailure();
+      if (!status.trackLoading) await recoverFromSourceFailure();
       break;
     case "play":
       await play();

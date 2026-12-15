@@ -128,6 +128,21 @@ it("ignores a late cover result after the current song is cleared", () => {
   expect(state.theme.coverColor).toBeNull();
 });
 
+it("keeps the displayed palette while the next track has no thumbnail yet", () => {
+  extractColorFromUrl("cover://red");
+  images[0].onload?.();
+  const displayed = state.theme.songPalette;
+  expect(displayed?.colors).toHaveLength(1);
+
+  extractColorFromUrl("cover://blue");
+  extractColorFromUrl(undefined);
+  images[1].onload?.();
+  expect(state.theme.songPalette).toBe(displayed);
+
+  extractColorFromUrl(null);
+  expect(state.theme.songPalette).toBeNull();
+});
+
 it("keeps the latest song's palette when older artwork finishes last", () => {
   extractColorFromUrl("cover://red");
   extractColorFromUrl("cover://blue");

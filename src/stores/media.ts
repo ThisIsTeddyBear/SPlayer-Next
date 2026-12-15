@@ -2,6 +2,7 @@ import type { MediaInfo, PlaybackContext, Track, TrackDetail } from "@shared/typ
 import type { LyricData, LyricFormat, LyricInput, LyricLine } from "@shared/types/lyrics";
 import { findLyricIndex } from "@shared/utils/lyric";
 import { useSettingsStore } from "@/stores/settings";
+import { useLibraryStore } from "@/stores/library";
 import { watchLyricPreference } from "@/services/lyric/loader";
 import { parseLyric } from "@/utils/lyric/parse";
 import { applyLyricLanguages } from "@/utils/lyric/language";
@@ -50,7 +51,12 @@ export const useMediaStore = defineStore("media", () => {
   /**
    */
   const setTrack = (newTrack: Track, newDetail?: TrackDetail): void => {
-    track.value = newTrack;
+    // 旧队列项可能缺少扫描时已缓存的缩略图。
+    const cover =
+      newTrack.source === "local" && !newTrack.cover
+        ? useLibraryStore().tracks.find(({ id }) => id === newTrack.id)?.cover
+        : undefined;
+    track.value = cover ? { ...newTrack, cover } : newTrack;
     detail.value = newDetail ?? null;
   };
 

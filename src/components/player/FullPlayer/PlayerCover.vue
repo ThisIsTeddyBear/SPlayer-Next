@@ -18,24 +18,51 @@ const { isPlaying } = storeToRefs(status);
 /** 加载中的歌曲使用队列当前项作为封面兜底。 */
 const displayTrack = computed(() => media.track ?? status.currentTrack);
 
-/** 高清封面缓存 */
-const hdCache = shallowRef<{ id: string; data: string } | null>(null);
+const original = ref<string>();
+const readingOriginal = ref(false);
 
 const coverSrc = computed(() => {
-  if (!props.loadOriginal) return displayTrack.value?.cover;
-  return hdCache.value && hdCache.value.id === displayTrack.value?.id
-    ? hdCache.value.data
-    : displayTrack.value?.coverOriginal || displayTrack.value?.cover;
+  const track = displayTrack.value;
+  if (!props.loadOriginal) return track?.cover;
+  if (track?.source === "local") return original.value || track.cover || track.coverOriginal;
+  return track?.coverOriginal || track?.cover;
 });
 
-watchEffect(async () => {
-  const id = displayTrack.value?.id;
-  if (!props.loadOriginal || !status.isPlayerExpanded || status.trackLoading || !id) return;
-  if (displayTrack.value?.source !== "local" || hdCache.value?.id === id) return;
-  const r = await window.api.player.getCoverRaw();
-  if (displayTrack.value?.id !== id || !r.success || !r.data) return;
-  hdCache.value = { id, data: r.data };
-});
+watch(
+  [
+    () => media.track?.id,
+    () => media.track?.source,
+    () => media.track?.cover,
+    () => props.loadOriginal && status.isPlayerExpanded && !status.trackLoading,
+  ] as const,
+  async ([id, source, , canReadOriginal], _, onCleanup) => {
+    original.value = undefined;
+    if (!id || source !== "local" || !canReadOriginal) return;
+
+    let cancelled = false;
+    let image: HTMLImageElement | undefined;
+    readingOriginal.value = true;
+    onCleanup(() => {
+      cancelled = true;
+      readingOriginal.value = false;
+      image?.removeAttribute("src");
+    });
+    try {
+      const result = await window.api.player.getCoverRaw();
+      if (cancelled || !result.success || !result.data) return;
+      image = new Image();
+      image.decoding = "async";
+      image.src = result.data;
+      await image.decode();
+      if (!cancelled) original.value = result.data;
+    } catch {
+      // 原图不可用时继续显示缩略图。
+    } finally {
+      if (!cancelled) readingOriginal.value = false;
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -52,9 +79,9 @@ watchEffect(async () => {
           ]
     "
   >
-    <SImg
+    <PlaybackArtwork
       :src="coverSrc"
-      :fallback="animate ? undefined : displayTrack?.cover"
+      :pending="status.trackLoading || readingOriginal"
       class="size-full"
       :class="fullscreen && 'player-cover-fullscreen'"
     />

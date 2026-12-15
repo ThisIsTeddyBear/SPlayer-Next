@@ -411,14 +411,12 @@ const toggleLyric = (): void => {
             }"
           >
             <div class="relative w-[clamp(200px,85%,50vh)] -translate-y-[11vh]">
-              <Transition name="scale-switch" mode="out-in">
-                <div :key="displayTrack?.id">
-                  <PlayerCover />
-                  <div class="absolute top-full left-0 w-full pt-6">
-                    <PlayerData align="left" />
-                  </div>
-                </div>
-              </Transition>
+              <PlayerCover />
+              <div class="absolute top-full left-0 w-full pt-6">
+                <Transition name="scale-switch" mode="out-in">
+                  <PlayerData :key="displayTrack?.id" align="left" />
+                </Transition>
+              </div>
             </div>
           </div>
           <!-- 右侧 -->

@@ -202,6 +202,7 @@ it("ignores a completed old load while the next source is resolving", async () =
   expect(mocks.status.trackLoading).toBe(true);
   nextSource.resolve({ source: "C.flac", provider: "local" });
   await second;
+  expect(mocks.api.stop).not.toHaveBeenCalled();
   expect(mocks.status.currentSource).toBe("C.flac");
 });
 

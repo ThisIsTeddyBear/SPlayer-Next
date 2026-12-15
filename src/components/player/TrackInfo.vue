@@ -61,7 +61,7 @@ const isArtistLinkable = (artist: Artist): boolean => {
       :class="compact ? 'size-10 shadow-sm' : 'size-14'"
       @click="isPlayerExpanded = true"
     >
-      <SImg :src="media.track?.cover" class="size-full" />
+      <PlaybackArtwork :src="media.track?.cover" :pending="status.trackLoading" class="size-full" />
       <div
         class="absolute inset-0 z-10 flex items-center justify-center bg-black/0 group-hover:bg-black/40 transition-colors duration-200"
       >

@@ -67,9 +67,16 @@ const dynamicTransitionProfile = computed(() =>
 );
 
 // 模糊模式：双缓冲层，切歌时交叉淡入淡出
-const initialCover = media.track?.cover || media.track?.coverOriginal || DEFAULT_COVER;
+const cover = ref(media.track?.cover || DEFAULT_COVER);
+watch(
+  [() => media.track?.cover, () => status.trackLoading] as const,
+  ([thumbnail, loading]) => {
+    if (thumbnail || !loading) cover.value = thumbnail || DEFAULT_COVER;
+  },
+);
+
 const blurLayers = reactive([
-  { src: initialCover, active: true },
+  { src: cover.value, active: true },
   { src: "", active: false },
 ]);
 let currentLayerIndex = 0;
@@ -77,8 +84,8 @@ let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
 watch(
-  [() => media.track?.cover || media.track?.coverOriginal, () => status.isPlayerExpanded],
-  ([newCover, expanded]) => {
+  [cover, () => status.isPlayerExpanded],
+  ([targetCover, expanded]) => {
     if (!expanded) return;
     const token = ++switchToken;
 
@@ -86,7 +93,6 @@ watch(
       preloadImg.src = "";
       preloadImg = null;
     }
-    const targetCover = newCover || DEFAULT_COVER;
     // 相同不切换
     if (blurLayers[currentLayerIndex].src === targetCover) return;
     const nextIndex = currentLayerIndex === 0 ? 1 : 0;
@@ -148,7 +154,7 @@ onBeforeUnmount(() => {
   <Transition v-else-if="bgType === 'dynamic'" name="bg-fade">
     <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
       <DynamicBackground
-        :album="media.track?.cover || DEFAULT_COVER"
+        :album="cover"
         :playing="dynamicBgPlaying"
         :lyric-focus="dynamicLyricFocus"
         :transition-profile="dynamicTransitionProfile"
@@ -160,7 +166,7 @@ onBeforeUnmount(() => {
   <Transition v-else-if="bgType === 'animation'" name="bg-fade">
     <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
       <BackgroundRender
-        :album="media.track?.cover || DEFAULT_COVER"
+        :album="cover"
         :playing="bgPlaying"
         :fps="settings.player.playerBgFps"
         :flow-speed="settings.player.playerBgFlowSpeed"
