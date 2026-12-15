@@ -7,115 +7,101 @@ const theme = useThemeStore();
 const status = useStatusStore();
 const visibility = useDocumentVisibility();
 const reducedMotion = usePreferredReducedMotion();
-const backgroundRef = ref<HTMLElement | null>(null);
-const layers = ref<[string, string]>(["", ""]);
-const activeLayer = ref(0);
-let transitionToken = 0;
 
 const canAnimate = computed(
   () =>
     visibility.value === "visible" && !status.isPlayerExpanded && reducedMotion.value !== "reduce",
 );
 
-const background = computed(() => {
-  const colors = theme.songColors.map((hex) => {
-    const color = Hct.fromInt(argbFromHex(hex));
-    const argb = Hct.from(color.hue, Math.min(56, color.chroma), theme.isDark ? 38 : 72).toInt();
-    return `${(argb >> 16) & 255} ${(argb >> 8) & 255} ${argb & 255}`;
-  });
-  const first = colors[0];
-  const second = colors[1] ?? first;
-  const third = colors[2] ?? second;
-  const alpha = theme.isDark ? [0.72, 0.5, 0.35] : [0.36, 0.28, 0.2];
-  return [
-    `radial-gradient(ellipse at 6% 0%, rgb(${first} / ${alpha[0]}), transparent 66%)`,
-    `radial-gradient(ellipse at 100% 24%, rgb(${second} / ${alpha[1]}), transparent 64%)`,
-    `radial-gradient(ellipse at 45% 100%, rgb(${third} / ${alpha[2]}), transparent 70%)`,
-  ].join(", ");
+const backgroundColors = computed(() => {
+  const palette = theme.songPalette;
+  if (!theme.songThemeActive || !palette) return undefined;
+
+  const colors = palette.colors.map((hex) => Hct.fromInt(argbFromHex(hex)));
+  const primary = colors[0];
+  const brightest = colors.reduce(
+    (lightest, color) => (color.tone > lightest.tone ? color : lightest),
+    primary,
+  );
+  const glow = brightest.tone >= primary.tone + 10 ? brightest : primary;
+  const accent = glow === primary ? (colors[1] ?? primary) : primary;
+  const isDark = theme.isDark;
+
+  const toGradientColor = (color: Hct, tone: number, chroma: number, opacity: number) => {
+    const cappedChroma = palette.accent ? Math.min(color.chroma, chroma) : 0;
+    const argb = Hct.from(color.hue, cappedChroma, tone).toInt();
+    return `rgb(${(argb >> 16) & 255} ${(argb >> 8) & 255} ${argb & 255} / ${opacity})`;
+  };
+
+  return {
+    "--song-background-glow": toGradientColor(
+      glow,
+      isDark ? 39 + glow.tone * 0.16 : 80 + glow.tone * 0.13,
+      36,
+      isDark ? 0.64 : 0.3,
+    ),
+    "--song-background-accent": toGradientColor(
+      accent,
+      isDark ? 33 + accent.tone * 0.1 : 83 + accent.tone * 0.09,
+      52,
+      isDark ? 0.58 : 0.26,
+    ),
+    "--song-background-shadow": toGradientColor(primary, isDark ? 10 : 92, 18, isDark ? 0.6 : 0.24),
+  };
 });
-
-watch(
-  background,
-  async (value) => {
-    const token = ++transitionToken;
-    if (!layers.value[activeLayer.value] || !canAnimate.value) {
-      layers.value = [value, ""];
-      activeLayer.value = 0;
-      return;
-    }
-    const next = activeLayer.value === 0 ? 1 : 0;
-    layers.value[next] = value;
-    await nextTick();
-    if (token !== transitionToken) return;
-    if (!canAnimate.value) {
-      layers.value = [value, ""];
-      activeLayer.value = 0;
-      return;
-    }
-    // 先提交透明层的颜色，再切换透明度；始终只保留两层，无持续绘制循环。
-    void backgroundRef.value?.offsetWidth;
-    activeLayer.value = next;
-  },
-  { immediate: true },
-);
-
-watch(canAnimate, (animate) => {
-  if (!animate) layers.value[activeLayer.value === 0 ? 1 : 0] = "";
-});
-
-onBeforeUnmount(() => ++transitionToken);
 </script>
 
 <template>
   <div
-    ref="backgroundRef"
     class="song-background"
     :class="{ 'with-wallpaper': theme.effectiveStyle === 'image', 'without-motion': !canAnimate }"
+    :style="backgroundColors"
     aria-hidden="true"
-  >
-    <div
-      v-for="(layer, index) in layers"
-      :key="index"
-      class="song-background-layer"
-      :class="{ active: activeLayer === index }"
-      :style="{ backgroundImage: layer || undefined }"
-      @transitionend.self="index !== activeLayer && (layers[index] = '')"
-    />
-  </div>
+  />
 </template>
 
 <style scoped>
+@property --song-background-glow {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --song-background-accent {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --song-background-shadow {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
 .song-background {
   position: absolute;
   z-index: -1;
   inset: 0;
-  overflow: hidden;
-  background: rgb(var(--s-surface));
   pointer-events: none;
-  transition: background-color 700ms ease;
-}
-
-.song-background-layer {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 700ms ease;
-}
-
-.song-background-layer.active {
-  opacity: 1;
+  background-image:
+    radial-gradient(ellipse 59% 77% at 14% 3%, var(--song-background-glow), transparent),
+    radial-gradient(ellipse 57% 70% at 90% 12%, var(--song-background-accent), transparent),
+    radial-gradient(ellipse 87% 53% at 50% 102%, var(--song-background-shadow), transparent);
+  background-color: var(--s-app-bg);
+  /* 直接过渡当前色值，连续切歌时从屏幕上正在显示的颜色继续过渡。 */
+  transition:
+    --song-background-glow 700ms ease,
+    --song-background-accent 700ms ease,
+    --song-background-shadow 700ms ease,
+    background-color 700ms ease;
 }
 
 .with-wallpaper {
-  background: transparent;
-}
-
-.with-wallpaper .song-background-layer.active {
   opacity: 0.55;
 }
 
-.without-motion,
-.without-motion .song-background-layer {
+.without-motion {
   transition: none;
 }
 </style>

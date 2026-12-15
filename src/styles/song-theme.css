@@ -1,7 +1,3 @@
-html[data-song-theme="active"] [data-app-theme].bg-app {
-  background: transparent;
-}
-
 html[data-song-theme="active"] [data-app-theme] :is(.bg-surface-panel, .bg-surface-alt),
 html[data-song-theme="active"] [data-app-theme].bg-surface-panel,
 html[data-song-theme="active"] [data-app-theme].glass-panel {

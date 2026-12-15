@@ -2,7 +2,6 @@
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
-import { useThemeStore } from "@/stores/theme";
 import SongBackground from "@/components/SongBackground.vue";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
@@ -11,7 +10,6 @@ import AudioInfoDialog from "@/components/modals/AudioInfoDialog.vue";
 const route = useRoute();
 const status = useStatusStore();
 const settings = useSettingsStore();
-const theme = useThemeStore();
 
 // 接入 orpheus 协议唤起与外部音频文件播放
 useOrpheusProtocol();
@@ -124,7 +122,7 @@ const playerBarInnerClass = computed(() => {
     :class="isPlayerExpanded ? 'scale-95 opacity-0 pointer-events-none' : ''"
     :inert="isPlayerExpanded"
   >
-    <SongBackground v-if="theme.songThemeActive" />
+    <SongBackground />
     <!-- 侧边栏 -->
     <aside
       class="shrink-0 bg-surface-panel overflow-y-auto z-10 transition-[width,margin] duration-300"

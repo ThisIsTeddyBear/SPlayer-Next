@@ -11,7 +11,7 @@ import {
 const state = vi.hoisted(() => ({
   theme: {
     songThemeEnabled: true,
-    songColors: [] as string[],
+    songPalette: null as { accent: string | null; colors: string[] } | null,
     coverColor: null as string | null,
     coverSingerColors: [] as string[],
   },
@@ -39,7 +39,7 @@ class ImageDouble {
 beforeEach(() => {
   images.length = 0;
   state.theme.songThemeEnabled = true;
-  state.theme.songColors = [];
+  state.theme.songPalette = null;
   state.theme.coverColor = null;
   state.theme.coverSingerColors = [];
   state.settings.player.followCoverColor = true;
@@ -54,8 +54,9 @@ beforeEach(() => {
       const data = new Uint8ClampedArray(64 * 64 * 4);
       for (let pixel = 0; pixel < 64 * 64; pixel++) {
         const row = Math.floor(pixel / 64);
+        const gray = row < 24 ? 240 : 24;
         const rgb = source.endsWith("gray")
-          ? [115, 115, 115]
+          ? [gray, gray, gray]
           : source.endsWith("red") || (source.endsWith("mixed") && row < 21)
             ? [220, 38, 38]
             : source.endsWith("mixed") && row > 42
@@ -114,7 +115,7 @@ it("keeps app colors independent of the player's lyric color switch", () => {
   state.settings.player.followCoverColor = false;
   extractColorFromUrl("cover://blue");
   images[0].onload?.();
-  expect(state.theme.songColors).toHaveLength(1);
+  expect(state.theme.songPalette?.colors).toHaveLength(1);
   expect(state.theme.coverColor).toBeNull();
   expect(state.theme.coverSingerColors).toEqual([]);
 });
@@ -123,7 +124,7 @@ it("ignores a late cover result after the current song is cleared", () => {
   extractColorFromUrl("cover://red");
   extractColorFromUrl(null);
   images[0].onload?.();
-  expect(state.theme.songColors).toEqual([]);
+  expect(state.theme.songPalette).toBeNull();
   expect(state.theme.coverColor).toBeNull();
 });
 
@@ -131,10 +132,10 @@ it("keeps the latest song's palette when older artwork finishes last", () => {
   extractColorFromUrl("cover://red");
   extractColorFromUrl("cover://blue");
   images[1].onload?.();
-  const latest = [...state.theme.songColors];
-  expect(latest).toHaveLength(1);
+  const latest = state.theme.songPalette;
+  expect(latest?.colors).toHaveLength(1);
   images[0].onload?.();
-  expect(state.theme.songColors).toEqual(latest);
+  expect(state.theme.songPalette).toBe(latest);
 });
 
 it("clears the previous palette when artwork fails to load", () => {
@@ -142,20 +143,25 @@ it("clears the previous palette when artwork fails to load", () => {
   images[0].onload?.();
   extractColorFromUrl("cover://missing");
   images[1].onerror?.();
-  expect(state.theme.songColors).toEqual([]);
+  expect(state.theme.songPalette).toBeNull();
   expect(state.theme.coverColor).toBeNull();
 });
 
-it("returns no accent for grayscale art and releases the sampling bitmap", () => {
+it("retains grayscale artwork tones for the background and releases the sampling bitmap", () => {
   const createElement = vi.spyOn(document, "createElement");
-  const image = new ImageDouble();
-  image.src = "cover://gray";
-  expect(extractColorFromImageElement(image as unknown as HTMLImageElement)).toEqual({
-    primary: null,
-    singerColors: [],
-    ambientColors: [],
+  extractColorFromUrl("cover://red");
+  images[0].onload?.();
+  expect(state.theme.coverColor).not.toBeNull();
+
+  extractColorFromUrl("cover://gray");
+  images[1].onload?.();
+  expect(state.theme.coverColor).toBeNull();
+  expect(state.theme.coverSingerColors).toEqual([]);
+  expect(state.theme.songPalette).toEqual({
+    accent: null,
+    colors: ["#181818", "#f0f0f0"],
   });
-  const canvas = createElement.mock.results[0].value as HTMLCanvasElement;
+  const canvas = createElement.mock.results[1].value as HTMLCanvasElement;
   expect(canvas.width).toBe(0);
   expect(canvas.height).toBe(0);
 });
