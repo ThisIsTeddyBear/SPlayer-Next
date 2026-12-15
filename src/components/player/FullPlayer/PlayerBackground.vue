@@ -35,20 +35,11 @@ watch(
   { immediate: true },
 );
 
-onBeforeUnmount(() => clearTimeout(bgReadyTimer));
-
 // 流体背景播放态
 const bgPlaying = computed(() => {
   if (!status.isPlayerExpanded) return false;
   if (!status.isPlaying && settings.player.playerBgFreezeOnPause) return false;
   return true;
-});
-
-// 动态背景播放态：仅在播放器展开且正在播放时渲染，收起时立即暂停 WebGL 循环
-const dynamicBgPlaying = computed(() => {
-  if (!status.isPlayerExpanded) return false;
-  if (!status.isPlaying && settings.player.playerBgFreezeOnPause) return false;
-  return status.isPlaying;
 });
 
 const dynamicLyricFocus = computed(() => {
@@ -84,16 +75,15 @@ let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
 watch(
-  [cover, () => status.isPlayerExpanded],
-  ([targetCover, expanded]) => {
-    if (!expanded) return;
+  [cover, () => status.isPlayerExpanded, bgType] as const,
+  ([targetCover, expanded, type]) => {
     const token = ++switchToken;
 
     if (preloadImg) {
       preloadImg.src = "";
       preloadImg = null;
     }
-    // 相同不切换
+    if (!expanded || type !== "blur") return;
     if (blurLayers[currentLayerIndex].src === targetCover) return;
     const nextIndex = currentLayerIndex === 0 ? 1 : 0;
     const switchLayer = (src: string) => {
@@ -155,7 +145,7 @@ onBeforeUnmount(() => {
     <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
       <DynamicBackground
         :album="cover"
-        :playing="dynamicBgPlaying"
+        :playing="bgPlaying"
         :lyric-focus="dynamicLyricFocus"
         :transition-profile="dynamicTransitionProfile"
         :preset="settings.player.dynamicBackgroundPreset"

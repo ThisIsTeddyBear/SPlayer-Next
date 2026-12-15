@@ -2,6 +2,7 @@
  *
  */
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -68,8 +69,8 @@ const resolutionGates = new Map<string, ResolutionGate>();
 
 const tmpDir = (): string => path.join(getAppCacheDir(), "downloads-tmp");
 
-const dedupeKeyOf = (req: DownloadRequest): string =>
-  `${req.track.source}:${req.track.id}:${req.qualityLevel}`;
+const dedupeKeyOf = ({ track, qualityLevel }: Pick<DownloadRequest, "track" | "qualityLevel">) =>
+  JSON.stringify([track.source, track.serverId, track.id, qualityLevel]);
 
 const artistString = (req: DownloadRequest): string =>
   req.track.artists.map((artist) => artist.name).join("/");
@@ -195,25 +196,27 @@ const writeLyricFiles = async (req: DownloadRequest, audioPath: string): Promise
   return complete;
 };
 
-const waitForResolution = (taskId: string, signal: AbortSignal): Promise<DownloadResolution> =>
+const waitForResolution = (id: string, signal: AbortSignal): Promise<DownloadResolution> =>
   new Promise((resolve, reject) => {
-    const onAbort = (): void => {
-      resolutionGates.delete(taskId);
-      reject(new Error("resolution aborted"));
+    // 窗口重载可能丢失回调，不能让单个任务永久阻塞整个串行队列。
+    const timer = setTimeout(() => gate.reject(new Error("resolution timed out")), 60_000);
+    const onAbort = (): void => gate.reject(new Error("resolution aborted"));
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      resolutionGates.delete(id);
+      signal.removeEventListener("abort", onAbort);
     };
     const gate: ResolutionGate = {
       resolve: (res) => {
-        resolutionGates.delete(taskId);
-        signal.removeEventListener("abort", onAbort);
+        cleanup();
         resolve(res);
       },
       reject: (err) => {
-        resolutionGates.delete(taskId);
-        signal.removeEventListener("abort", onAbort);
+        cleanup();
         reject(err);
       },
     };
-    resolutionGates.set(taskId, gate);
+    resolutionGates.set(id, gate);
     if (signal.aborted) {
       onAbort();
       return;
@@ -221,12 +224,12 @@ const waitForResolution = (taskId: string, signal: AbortSignal): Promise<Downloa
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
-export const submitResolution = (taskId: string, res: DownloadResolution): void => {
-  resolutionGates.get(taskId)?.resolve(res);
+export const submitResolution = (resolutionId: string, res: DownloadResolution): void => {
+  resolutionGates.get(resolutionId)?.resolve(res);
 };
 
-export const failResolution = (taskId: string): void => {
-  resolutionGates.get(taskId)?.reject(new Error("resolve failed"));
+export const failResolution = (resolutionId: string): void => {
+  resolutionGates.get(resolutionId)?.reject(new Error("resolve failed"));
 };
 
 const runTask = async (
@@ -239,7 +242,7 @@ const runTask = async (
   try {
     if (!req.url) {
       const payload: DownloadResolvePayload = {
-        taskId: req.taskId,
+        resolutionId: randomUUID(),
         track: req.track,
         qualityLevel: req.qualityLevel,
         tagOptions: req.tagOptions,
@@ -247,7 +250,7 @@ const runTask = async (
         usePlaybackForDownload: req.usePlaybackForDownload,
         lyricFileFormat: req.lyricFileFormat,
       };
-      const resolution = waitForResolution(req.taskId, controller.signal);
+      const resolution = waitForResolution(payload.resolutionId, controller.signal);
       broadcast("download:resolve", payload);
       Object.assign(req, await resolution);
     }
@@ -273,10 +276,14 @@ const runTask = async (
 
     const response = await fetch(audioUrl, { signal: controller.signal });
     if (!response.ok || !response.body) {
+      await response.body?.cancel();
       throw new Error(`HTTP ${response.status}`);
     }
     const mime = response.headers.get("content-type");
-    if (isRejectedMime(mime)) throw new Error(`rejected mime ${mime}`);
+    if (isRejectedMime(mime)) {
+      await response.body.cancel();
+      throw new Error(`rejected mime ${mime}`);
+    }
     const ext = resolveExtension(req.declaredFormat, mime, audioUrl);
     if (policy === "skip" && fs.existsSync(`${finalNoExt}${ext}`)) {
       await response.body.cancel();
@@ -320,9 +327,8 @@ const runTask = async (
     const tagOk = written ? await applyTags(req, finalPath) : true;
 
     task.status = "done";
-    task.received = received;
-    task.total = total || received;
-    task.filePath = finalPath;
+    task.received = written ? received : 0;
+    task.total = written ? total || received : 0;
     task.tagWarning = !tagOk || !lyricOk;
     task.finishedAt = Date.now();
     broadcastState(task);
@@ -348,11 +354,13 @@ const pump = async (): Promise<void> => {
   const pending = tasks.get(taskId);
   if (!pending) return void pump();
   active = taskId;
-  pending.task.status = "downloading";
-  broadcastState(pending.task);
   try {
+    pending.task.status = "downloading";
+    broadcastState(pending.task);
     activeRun = runTask(pending.req, pending.task, pending.controller);
     await activeRun;
+  } catch (error) {
+    downloadLog.error("下载任务状态更新失败", error);
   } finally {
     tasks.delete(taskId);
     active = null;
@@ -361,48 +369,46 @@ const pump = async (): Promise<void> => {
   }
 };
 
-const enqueueOne = (
-  req: DownloadRequest,
-  completedByQuality?: Map<string, DownloadTask[]>,
-): EnqueueResult => {
-  if (tasks.has(req.taskId)) return { ok: false, reason: "queued" };
-  const dedupeKey = dedupeKeyOf(req);
-  for (const pending of tasks.values()) {
-    if (pending.dedupeKey === dedupeKey) return { ok: false, reason: "queued" };
-  }
-  let completed = completedByQuality?.get(req.qualityLevel);
-  if (!completed) {
-    completed = db.listCompletedByQuality(req.qualityLevel);
-    completedByQuality?.set(req.qualityLevel, completed);
-  }
-  const downloaded = completed.find(
-    (task) => task.track.source === req.track.source && task.track.id === req.track.id,
-  );
-  if (downloaded?.filePath && fs.existsSync(downloaded.filePath)) {
-    return { ok: false, reason: "downloaded" };
-  }
-  const task: DownloadTask = {
-    taskId: req.taskId,
-    status: "queued",
-    track: req.track,
-    qualityLevel: req.qualityLevel,
-    received: 0,
-    total: req.declaredSize ?? 0,
-    createdAt: Date.now(),
-  };
-  tasks.set(req.taskId, { req, task, controller: new AbortController(), dedupeKey });
-  queue.push(req.taskId);
-  broadcastState(task);
-  void pump();
-  return { ok: true };
-};
-
-export const enqueue = (req: DownloadRequest): EnqueueResult => enqueueOne(req);
-
+/** 仅在批量入队期间建立索引，避免每首歌都遍历全部排队和历史记录。 */
 export const enqueueMany = (reqs: DownloadRequest[]): EnqueueResult[] => {
-  const completedByQuality = new Map<string, DownloadTask[]>();
-  return reqs.map((req) => enqueueOne(req, completedByQuality));
+  const queued = new Set([...tasks.values()].map((pending) => pending.dedupeKey));
+  const qualities = new Set<string>();
+  const files = new Map<string, string[]>();
+  return reqs.map((req): EnqueueResult => {
+    const dedupeKey = dedupeKeyOf(req);
+    if (tasks.has(req.taskId) || queued.has(dedupeKey)) return { ok: false, reason: "queued" };
+    if (!qualities.has(req.qualityLevel)) {
+      for (const task of db.listCompletedByQuality(req.qualityLevel)) {
+        if (!task.filePath) continue;
+        const key = dedupeKeyOf(task);
+        const paths = files.get(key) ?? [];
+        paths.push(task.filePath);
+        files.set(key, paths);
+      }
+      qualities.add(req.qualityLevel);
+    }
+    if (files.get(dedupeKey)?.some((file) => fs.existsSync(file))) {
+      return { ok: false, reason: "downloaded" };
+    }
+    const task: DownloadTask = {
+      taskId: req.taskId,
+      status: "queued",
+      track: req.track,
+      qualityLevel: req.qualityLevel,
+      received: 0,
+      total: req.declaredSize ?? 0,
+      createdAt: Date.now(),
+    };
+    broadcastState(task);
+    tasks.set(req.taskId, { req, task, controller: new AbortController(), dedupeKey });
+    queued.add(dedupeKey);
+    queue.push(req.taskId);
+    void pump();
+    return { ok: true };
+  });
 };
+
+export const enqueue = (req: DownloadRequest): EnqueueResult => enqueueMany([req])[0];
 
 export const cancel = (taskId: string): void => {
   const pending = tasks.get(taskId);
@@ -417,24 +423,6 @@ export const cancel = (taskId: string): void => {
   pending.task.status = "canceled";
   pending.task.finishedAt = Date.now();
   broadcastState(pending.task);
-};
-
-const LYRIC_SIDECAR_EXTS = [".lrc", ".qrc", ".yrc", ".krc", ".ttml", ".lys"];
-
-/**
- */
-const deleteDownloadedFile = async (filePath: string): Promise<void> => {
-  await fsp.unlink(filePath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  const base = filePath.slice(0, filePath.length - path.extname(filePath).length);
-  await Promise.all(
-    LYRIC_SIDECAR_EXTS.map((ext) =>
-      fsp.unlink(`${base}${ext}`).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      }),
-    ),
-  );
 };
 
 /**
@@ -452,8 +440,13 @@ export const remove = async (taskId: string): Promise<void> => {
       tasks.delete(taskId);
     }
   }
-  const filePath = pending?.task.filePath ?? db.findById(taskId)?.filePath;
-  if (filePath) await deleteDownloadedFile(filePath);
+  const task = pending?.task ?? db.findById(taskId);
+  // 零字节完成表示跳过了已有文件。同名的独立歌词也可能来自用户。
+  if (task?.filePath && task.status === "done" && task.received !== 0) {
+    await fsp.unlink(task.filePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
   db.remove(taskId);
 };
 

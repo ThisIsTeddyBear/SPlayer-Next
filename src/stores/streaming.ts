@@ -23,7 +23,10 @@ export const useStreamingStore = defineStore("streaming", () => {
   const albums = shallowRef<Album[]>([]);
   const artists = shallowRef<Artist[]>([]);
   const playlists = shallowRef<Playlist[]>([]);
-  let initialized = false;
+  let initialization: Promise<void> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let connectionSeq = 0;
+  let refreshSeq = 0;
   let snapshotFetchSeq = 0;
 
   const activeServer = computed<StreamingServerConfig | null>(
@@ -33,7 +36,10 @@ export const useStreamingStore = defineStore("streaming", () => {
   const isConnected = computed(() => connectionStatus.value.connected);
 
   const clearMemoryLists = (): void => {
+    connectionSeq++;
+    refreshSeq++;
     snapshotFetchSeq += 1;
+    loading.value = false;
     songs.value = [];
     albums.value = [];
     artists.value = [];
@@ -60,6 +66,10 @@ export const useStreamingStore = defineStore("streaming", () => {
     const list = [...servers.value];
     list[idx] = updated;
     servers.value = list;
+    if (id === activeServerId.value) {
+      connectionStatus.value = { connected: false };
+      clearMemoryLists();
+    }
     return updated;
   };
 
@@ -67,13 +77,13 @@ export const useStreamingStore = defineStore("streaming", () => {
    */
   const removeServer = async (id: string): Promise<void> => {
     await window.api.streaming.removeServer(id);
-    await removeStreamingServerTracks(id);
     servers.value = servers.value.filter((s) => s.id !== id);
     if (activeServerId.value === id) {
       activeServerId.value = null;
       connectionStatus.value = { connected: false };
       clearMemoryLists();
     }
+    await removeStreamingServerTracks(id);
   };
 
   /**
@@ -89,17 +99,18 @@ export const useStreamingStore = defineStore("streaming", () => {
 
   /**
    */
-  const runConnect = async (id: string, isActive: () => boolean): Promise<ConnectResult> => {
+  const runConnect = async (id: string): Promise<ConnectResult> => {
     const cfg = servers.value.find((s) => s.id === id);
     if (!cfg) return { ok: false, error: "Server configuration was not found", code: "unknown" };
+    const seq = connectionSeq;
     const writeStatus = (next: typeof connectionStatus.value): void => {
-      if (isActive()) connectionStatus.value = next;
+      if (id === activeServerId.value && seq === connectionSeq) connectionStatus.value = next;
     };
     try {
       const result = await window.api.streaming.connect(id);
       if (result.ok) {
         const index = servers.value.findIndex((server) => server.id === id);
-        if (index >= 0) {
+        if (index >= 0 && seq === connectionSeq) {
           const list = [...servers.value];
           list[index] = result.server;
           servers.value = list;
@@ -119,10 +130,18 @@ export const useStreamingStore = defineStore("streaming", () => {
 
   /**
    */
-  const connectToServer = async (id: string): Promise<boolean> => {
-    const r = await runConnect(id, () => id === activeServerId.value);
-    return r.ok;
+  let connecting: { id: string; seq: number; promise: Promise<ConnectResult> } | undefined;
+  const connect = (id: string): Promise<ConnectResult> => {
+    const seq = connectionSeq;
+    if (connecting?.id === id && connecting.seq === seq) return connecting.promise;
+    const promise = runConnect(id).finally(() => {
+      if (connecting?.promise === promise) connecting = undefined;
+    });
+    connecting = { id, seq, promise };
+    return promise;
   };
+
+  const connectToServer = async (id: string): Promise<boolean> => (await connect(id)).ok;
 
   /**
    */
@@ -131,7 +150,9 @@ export const useStreamingStore = defineStore("streaming", () => {
       activeServerId.value = id;
       connectionStatus.value = { connected: false };
       clearMemoryLists();
+      const seq = connectionSeq;
       await window.api.streaming.setActiveServer(id);
+      if (seq !== connectionSeq) return;
     }
     if (!id) return;
     await connectToServer(id);
@@ -141,6 +162,7 @@ export const useStreamingStore = defineStore("streaming", () => {
     const id = activeServerId.value;
     if (id) void window.api.streaming.disconnect(id);
     connectionStatus.value = { connected: false };
+    clearMemoryLists();
   };
 
   /**
@@ -163,14 +185,16 @@ export const useStreamingStore = defineStore("streaming", () => {
    */
   const refreshLibrary = async (force = false): Promise<void> => {
     const serverId = activeServerId.value;
-    if (!serverId) return;
+    if (!serverId || !isConnected.value || loading.value) return;
+    const seq = ++refreshSeq;
     loading.value = true;
     try {
-      await loadLibrarySnapshot(serverId);
+      if (!force && !songs.value.length) await loadLibrarySnapshot(serverId);
+      if (seq !== refreshSeq) return;
       const started = await window.api.streaming.sync(serverId, force);
-      if (!started && activeServerId.value === serverId) loading.value = false;
+      if (!started && seq === refreshSeq) loading.value = false;
     } catch (err) {
-      if (activeServerId.value === serverId) loading.value = false;
+      if (seq === refreshSeq) loading.value = false;
       console.error("[streaming] refreshLibrary failed:", err);
     }
   };
@@ -219,29 +243,38 @@ export const useStreamingStore = defineStore("streaming", () => {
     const cfg = servers.value.find((server) => server.id === track.serverId);
     if (!cfg) throw new Error("Server configuration was not found");
     if (cfg.id === activeServerId.value && !connectionStatus.value.connected) {
-      const result = await runConnect(cfg.id, () => cfg.id === activeServerId.value);
+      const result = await connect(cfg.id);
       if (!result.ok) throw new Error(result.error);
     }
     const sessionId = opts?.playSessionId ?? session.sessionIdForTrack(track.id);
     return window.api.streaming.getStreamUrl(cfg.id, track.originalId!, sessionId);
   };
 
-  const init = async (): Promise<void> => {
-    if (initialized) return;
-    window.api.streaming.onLibraryUpdated(async (serverId) => {
-      if (serverId !== activeServerId.value) return;
+  const init = (): Promise<void> => {
+    if (initialization) return initialization;
+    unsubscribe ??= window.api.streaming.onLibraryUpdated(async ({ serverId, syncing }) => {
+      if (serverId !== activeServerId.value || !isConnected.value) return;
+      if (syncing && songs.value.length) return;
+      const seq = refreshSeq;
       await loadLibrarySnapshot(serverId);
-      if (serverId === activeServerId.value) loading.value = false;
+      if (!syncing && seq === refreshSeq) loading.value = false;
     });
-    const result = await window.api.streaming.loadServers();
-    servers.value = result.servers;
-    activeServerId.value = result.activeServerId;
-    if (activeServerId.value && !servers.value.find((s) => s.id === activeServerId.value)) {
-      activeServerId.value = null;
-    }
-    initialized = true;
-    if (activeServerId.value) void connectToServer(activeServerId.value);
+    initialization = window.api.streaming
+      .loadServers()
+      .then((result) => {
+        servers.value = result.servers;
+        activeServerId.value = result.activeServerId;
+        if (!activeServer.value) activeServerId.value = null;
+        if (activeServerId.value) void connectToServer(activeServerId.value);
+      })
+      .catch((error) => {
+        initialization = undefined;
+        console.error("[streaming] loadServers failed", error);
+      });
+    return initialization;
   };
+
+  onScopeDispose(() => unsubscribe?.());
 
   return {
     servers,

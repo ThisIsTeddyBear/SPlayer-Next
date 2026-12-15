@@ -12,7 +12,7 @@ export const useUserStore: any = defineStore("user", () => {
   const likedPlaylistId = ref("");
   const likedPlaylistLoading = ref(false);
   const isLiked = (trackId: string): boolean => useLibraryStore().isLiked(trackId);
-  const toggleLike = (trackId: string): boolean => useLibraryStore().toggleLike(trackId);
+  const toggleLike = (trackId: string): Promise<boolean> => useLibraryStore().toggleLike(trackId);
   const unavailable = async (): Promise<void> => {};
 
   return {

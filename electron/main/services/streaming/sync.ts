@@ -1,4 +1,4 @@
-import type { StreamingRuntimeConfig } from "@shared/types/streaming";
+import type { StreamingLibraryUpdate, StreamingRuntimeConfig } from "@shared/types/streaming";
 import { isDbOpen } from "@main/database";
 import { upsertTracks, deleteStaleTracks } from "@main/database/streaming/tracks";
 import { upsertAlbums, deleteStaleAlbums } from "@main/database/streaming/albums";
@@ -19,9 +19,10 @@ const pendingServers = new Map<string, StreamingRuntimeConfig>();
 /**
  * 通知主窗口重新读取媒体库
  * @param serverId - 服务器 ID
+ * @param syncing - 是否仍在获取后续批次
  */
-const notifyLibraryUpdated = (serverId: string): void => {
-  sendToMain("streaming:libraryUpdated", serverId);
+const notifyLibraryUpdated = (serverId: string, syncing = false): void => {
+  sendToMain("streaming:libraryUpdated", { serverId, syncing } satisfies StreamingLibraryUpdate);
 };
 
 /**
@@ -57,7 +58,7 @@ const syncServer = async (
       songCount += songs.length;
       if (firstBatch) {
         firstBatch = false;
-        notifyLibraryUpdated(config.id);
+        notifyLibraryUpdated(config.id, true);
       }
     }
     if (cancelled()) return false;
@@ -93,16 +94,15 @@ const syncServer = async (
     deleteStaleAlbums(config.id, generation);
     deleteStaleArtists(config.id, generation);
     deleteStalePlaylists(config.id, generation);
-    notifyLibraryUpdated(config.id);
     streamingLog.info(
       `${config.type} library sync complete [${config.name}]: ${songCount} songs, ${albumCount} albums, ${artists.length} artists, ${playlists.length} playlists`,
     );
     return true;
   } catch (error) {
+    if (cancelled()) return false;
     if (/HTTP 401|HTTP 403/.test(error instanceof Error ? error.message : String(error))) {
       invalidateStreamingSession(config.id);
     }
-    notifyLibraryUpdated(config.id);
     streamingLog.warn(`${config.type} library sync failed [${config.name}]:`, error);
     return false;
   }
@@ -112,12 +112,12 @@ const syncServer = async (
  * 启动后台流媒体同步
  * @param config - 服务器配置
  * @param force - 是否忽略本次应用运行内的成功同步记录
- * @returns 是否启动了新任务
+ * @returns 是否需要等待同步结束通知
  */
 export const queueStreamingSync = (config: StreamingRuntimeConfig, force = false): boolean => {
   if (runningServers.has(config.id)) {
     if (cancelledServers.has(config.id)) pendingServers.set(config.id, config);
-    return false;
+    return true;
   }
   if (!force && syncedServers.has(config.id)) return false;
   if (!isDbOpen()) {
@@ -129,22 +129,23 @@ export const queueStreamingSync = (config: StreamingRuntimeConfig, force = false
   void resolveStreamingAdapter(config)
     .then((resolved) => syncServer(resolved.config, resolved.adapter))
     .then((success) => {
-      if (success) syncedServers.add(config.id);
+      if (success && !cancelledServers.has(config.id)) syncedServers.add(config.id);
       else syncedServers.delete(config.id);
     })
     .catch((error) => {
       syncedServers.delete(config.id);
       if (cancelledServers.has(config.id)) return;
-      notifyLibraryUpdated(config.id);
       streamingLog.warn(`${config.type} sync sign-in failed [${config.name}]:`, error);
     })
     .finally(() => {
       runningServers.delete(config.id);
-      cancelledServers.delete(config.id);
+      const cancelled = cancelledServers.delete(config.id);
       const pending = pendingServers.get(config.id);
       if (pending) {
         pendingServers.delete(config.id);
         queueStreamingSync(pending, true);
+      } else if (!cancelled && isDbOpen()) {
+        notifyLibraryUpdated(config.id);
       }
     });
   return true;

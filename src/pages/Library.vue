@@ -104,7 +104,6 @@ const handleMoreMenu = (key: string): void => {
 
 // 进入页面时初始化
 onMounted(async () => {
-  libraryStore.subscribeScanProgress();
   if (!initialized.value) {
     await libraryStore.load();
   }
@@ -112,10 +111,6 @@ onMounted(async () => {
   if (scanDirs.value.length > 0) {
     libraryStore.startScan(tracks.value.length > 0);
   }
-});
-
-onUnmounted(() => {
-  libraryStore.unsubscribeScanProgress();
 });
 </script>
 

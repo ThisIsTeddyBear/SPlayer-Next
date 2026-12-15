@@ -3,7 +3,7 @@ import type { LyricData, LyricFormat, LyricInput, LyricLine } from "@shared/type
 import { findLyricIndex } from "@shared/utils/lyric";
 import { useSettingsStore } from "@/stores/settings";
 import { useLibraryStore } from "@/stores/library";
-import { watchLyricPreference } from "@/services/lyric/loader";
+import { cancelLyricLoad, watchLyricPreference } from "@/services/lyric/loader";
 import { parseLyric } from "@/utils/lyric/parse";
 import { applyLyricLanguages } from "@/utils/lyric/language";
 import { extractLyricAuthors } from "@/utils/lyric/author";
@@ -74,7 +74,8 @@ export const useMediaStore = defineStore("media", () => {
     const stem = fileName.replace(/\.[^.]+$/, "");
     const hasExplicitTitle = !!track.value.title && track.value.title !== stem;
     const hasExplicitArtists = track.value.artists && track.value.artists.length > 0;
-    track.value = {
+    const previous = track.value;
+    const enriched = {
       ...track.value,
       title: hasExplicitTitle ? track.value.title : info.title || track.value.title,
       artists: hasExplicitArtists
@@ -87,6 +88,22 @@ export const useMediaStore = defineStore("media", () => {
       cover: isStreaming ? track.value.cover : (track.value.cover ?? info.cover),
       quality: info.quality ?? track.value.quality,
     };
+    // 解码结果通常与扫描信息相同，保留引用可避免每次播放都重写整个队列。
+    const quality = enriched.quality;
+    if (
+      previous.title !== enriched.title ||
+      previous.artists !== enriched.artists ||
+      previous.album !== enriched.album ||
+      previous.duration !== enriched.duration ||
+      previous.cover !== enriched.cover ||
+      previous.quality?.sampleRate !== quality?.sampleRate ||
+      previous.quality?.channels !== quality?.channels ||
+      previous.quality?.bitsPerSample !== quality?.bitsPerSample ||
+      previous.quality?.bitRate !== quality?.bitRate ||
+      previous.quality?.codec !== quality?.codec
+    ) {
+      track.value = enriched;
+    }
     if (newDetail) detail.value = newDetail;
   };
   /**
@@ -228,6 +245,7 @@ export const useMediaStore = defineStore("media", () => {
   };
 
   const clear = (): void => {
+    cancelLyricLoad();
     ++transformToken;
     ++romanizationRequestId;
     cjkTransformPromise = Promise.resolve();

@@ -55,9 +55,9 @@ const resolvePayload = async (payload: DownloadResolvePayload): Promise<Download
 export const initDownloadResolver = (): (() => void) =>
   window.api.download.onResolve((payload) => {
     resolvePayload(payload)
-      .then((res) => window.api.download.submitResolution(payload.taskId, res))
+      .then((res) => window.api.download.submitResolution(payload.resolutionId, res))
       .catch(() => {
         toast.error(i18n.global.t("download.resolveFailed", { title: payload.track.title }));
-        void window.api.download.failResolution(payload.taskId);
+        void window.api.download.failResolution(payload.resolutionId);
       });
   });

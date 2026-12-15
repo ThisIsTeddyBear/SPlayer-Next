@@ -1,7 +1,7 @@
 /**
  * 下载任务镜像 store
  *
- * 权威态在主进程；本 store 拉取全量后订阅 onState/onProgress 增量更新，供下载页与侧边栏角标使用。
+ * 启动时订阅任务变化，打开下载页时再读取历史记录。
  * 用 shallowRef 持有任务数组，进度更新只替换对应元素。
  */
 
@@ -27,8 +27,8 @@ export const useDownloadStore = defineStore("download", () => {
 
   const activeTasks = shallowRef<DownloadTask[]>([]);
   const historyTasks = shallowRef<DownloadTask[]>([]);
-  const initialized = ref(false);
-  const unsubscribers: Array<() => void> = [];
+  let historyLoaded = false;
+  let loading: Promise<void> | undefined;
 
   /** 进行中任务数（侧边栏角标） */
   const activeCount = computed(() => activeTasks.value.length);
@@ -36,14 +36,21 @@ export const useDownloadStore = defineStore("download", () => {
   /** 替换或插入一条任务 */
   const applyTask = (task: DownloadTask): void => {
     const active = activeTasks.value.filter((item) => item.taskId !== task.taskId);
-    const history = historyTasks.value.filter((item) => item.taskId !== task.taskId);
     if (isActive(task.status)) {
       activeTasks.value = [...active, task].sort(compareActive);
-      historyTasks.value = history;
+      if (task.status === "queued" && historyLoaded) {
+        const history = historyTasks.value;
+        if (history.some((item) => item.taskId === task.taskId)) {
+          historyTasks.value = history.filter((item) => item.taskId !== task.taskId);
+        }
+      }
       return;
     }
     activeTasks.value = active;
-    historyTasks.value = [task, ...history].sort(compareHistory);
+    if (historyLoaded) {
+      const history = historyTasks.value.filter((item) => item.taskId !== task.taskId);
+      historyTasks.value = [task, ...history].sort(compareHistory);
+    }
   };
 
   /** 更新进度 */
@@ -55,16 +62,38 @@ export const useDownloadStore = defineStore("download", () => {
     activeTasks.value = next;
   };
 
-  /** 拉取全量并订阅增量 */
-  const init = async (): Promise<void> => {
-    if (initialized.value) return;
-    initialized.value = true;
-    unsubscribers.push(initDownloadResolver());
-    const tasks = await window.api.download.list();
-    activeTasks.value = tasks.filter((task) => isActive(task.status)).sort(compareActive);
-    historyTasks.value = tasks.filter((task) => !isActive(task.status)).sort(compareHistory);
-    unsubscribers.push(window.api.download.onState(applyTask));
-    unsubscribers.push(window.api.download.onProgress(applyProgress));
+  let changes: Map<string, DownloadTask> | undefined;
+  const unsubscribers = [
+    initDownloadResolver(),
+    window.api.download.onState((task) => {
+      changes?.set(task.taskId, task);
+      applyTask(task);
+    }),
+    window.api.download.onProgress(applyProgress),
+  ];
+
+  /** 读取历史期间收到的状态和进度优先于旧快照。 */
+  const init = (): Promise<void> => {
+    if (historyLoaded) return Promise.resolve();
+    if (loading) return loading;
+    changes = new Map();
+    loading = window.api.download
+      .list()
+      .then((tasks) => {
+        const latest = new Map(tasks.map((task) => [task.taskId, task]));
+        changes?.forEach((task, id) => latest.set(id, task));
+        for (const task of activeTasks.value) latest.set(task.taskId, task);
+        const all = [...latest.values()];
+        activeTasks.value = all.filter((task) => isActive(task.status)).sort(compareActive);
+        historyTasks.value = all.filter((task) => !isActive(task.status)).sort(compareHistory);
+        historyLoaded = true;
+      })
+      .catch((error) => console.error("[download] list failed", error))
+      .finally(() => {
+        changes = undefined;
+        loading = undefined;
+      });
+    return loading;
   };
 
   const cancel = (taskId: string): void => void window.api.download.cancel(taskId);
@@ -80,9 +109,15 @@ export const useDownloadStore = defineStore("download", () => {
     }
   };
 
-  const clearFinished = (): void => {
-    historyTasks.value = [];
-    void window.api.download.clearFinished();
+  const clearFinished = async (): Promise<void> => {
+    const previous = new Set(historyTasks.value);
+    try {
+      await window.api.download.clearFinished();
+      historyTasks.value = historyTasks.value.filter((task) => !previous.has(task));
+    } catch (error) {
+      console.error("[download] clear failed", error);
+      toast.error(i18n.global.t("download.clearFailed"));
+    }
   };
 
   onScopeDispose(() => {

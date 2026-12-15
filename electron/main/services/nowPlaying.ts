@@ -71,13 +71,15 @@ export const update = (track: Track | null, lyric: LyricLine[], source: LyricDat
 
 /**
  */
-export const onPosition = (positionMs: number, isPlaying: boolean): void => {
+export const onPosition = (positionMs: number, isPlaying: boolean, seeked = false): void => {
   lastPosition = positionMs;
   lastPositionAt = Date.now();
   playing = isPlaying;
   if (isPlaying) playState = "playing";
+  else if (playState === "playing") playState = "paused";
   emitter.emit("position-sync", {
     position: positionMs,
+    seeked,
     playing: isPlaying,
     state: playState,
     speed: playSpeed,
@@ -87,30 +89,17 @@ export const onPosition = (positionMs: number, isPlaying: boolean): void => {
 
 /**
  */
-export const onPlayStateChange = (state: PlayerState): void => {
+export const onPlayStateChange = (state: PlayerState, positionMs: number): void => {
   playState = state;
-  playing = state === "playing";
-  emitter.emit("position-sync", {
-    position: lastPosition,
-    playing,
-    state,
-    speed: playSpeed,
-    sendTimestamp: Date.now(),
-  });
+  onPosition(positionMs, state === "playing");
 };
 
 /**
  *
  */
-export const onSpeedChange = (speed: number): void => {
+export const onSpeedChange = (speed: number, positionMs: number): void => {
   playSpeed = Number.isFinite(speed) ? speed : 1.0;
-  emitter.emit("position-sync", {
-    position: lastPosition,
-    playing,
-    state: playState,
-    speed: playSpeed,
-    sendTimestamp: lastPositionAt || Date.now(),
-  });
+  onPosition(positionMs, playing);
 };
 
 /**

@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => {
     },
     setPlaybackContext: vi.fn(),
     enrichTrack: vi.fn(),
+    updateLyricIndex: vi.fn(),
+    setLyric: vi.fn(),
     clear: vi.fn(),
   };
   return {
@@ -43,9 +45,12 @@ const mocks = vi.hoisted(() => {
       system: { player: { autoPlay: false, rememberLastTrack: true } },
     },
     resolve: vi.fn(),
+    writeTags: vi.fn(),
+    applyTrackUpdates: vi.fn(),
     api: {
       load: vi.fn(),
       play: vi.fn(),
+      pause: vi.fn(),
       stop: vi.fn(),
       seek: vi.fn(),
     },
@@ -61,7 +66,9 @@ vi.mock("@/stores/media", () => ({ useMediaStore: () => mocks.media }));
 vi.mock("@/stores/settings", () => ({ useSettingsStore: () => mocks.settings }));
 vi.mock("@/stores/streaming", () => ({ useStreamingStore: vi.fn() }));
 vi.mock("@/stores/plugins", () => ({ usePluginsStore: vi.fn() }));
-vi.mock("@/stores/library", () => ({ useLibraryStore: vi.fn() }));
+vi.mock("@/stores/library", () => ({
+  useLibraryStore: () => ({ applyTrackUpdates: mocks.applyTrackUpdates }),
+}));
 vi.mock("@/stores/history", () => ({ useHistoryStore: () => ({ record: vi.fn() }) }));
 vi.mock("@/stores/queue", () => ({
   queue: {
@@ -78,14 +85,22 @@ vi.mock("@/stores/queue", () => ({
   setQueue: (tracks: Track[]) => mocks.tracks.splice(0, mocks.tracks.length, ...tracks),
   findTrackIndex: (id: string) => mocks.tracks.findIndex((track) => track.id === id),
   insertToQueue: (track: Track, index: number) => mocks.tracks.splice(index, 0, track),
+  updateQueueItem: (index: number, track: Track) => mocks.tracks.splice(index, 1, track),
+  moveInQueue: (from: number, to: number) =>
+    mocks.tracks.splice(to, 0, ...mocks.tracks.splice(from, 1)),
+  removeFromQueue: (index: number) => mocks.tracks.splice(index, 1),
   updateQueueTracks: vi.fn(),
-  removeServerTracks: (serverId: string) => {
-    const tracks = mocks.tracks.filter((track) => track.serverId !== serverId);
+  removeMatchingTracks: (matches: (track: Track) => boolean) => {
+    const tracks = mocks.tracks.filter((track) => !matches(track));
     mocks.tracks.splice(0, mocks.tracks.length, ...tracks);
   },
 }));
 vi.mock("@/services/audioSource", () => ({ resolveTrackSource: mocks.resolve }));
-vi.mock("@/services/lyric/loader", () => ({ beginLoad: vi.fn(), loadForTrack: vi.fn() }));
+vi.mock("@/services/lyric/loader", () => ({
+  beginLoad: vi.fn(),
+  cancelLyricLoad: vi.fn(),
+  loadForTrack: vi.fn(),
+}));
 vi.mock("@/services/coverLoader", () => ({ loadCoverForTrack: vi.fn() }));
 vi.mock("@/services/abLoop", () => ({
   reset: vi.fn(),
@@ -137,6 +152,7 @@ beforeEach(() => {
     playIndex: 0,
   });
   mocks.settings.preset.skipKeywordsSongs = false;
+  mocks.settings.system.player.autoPlay = false;
   mocks.resolve.mockImplementation(async (track: Track) => ({
     source: track.path,
     provider: "local",
@@ -146,9 +162,104 @@ beforeEach(() => {
     data: { detail: {}, mediaInfo: { duration: 120000 } },
   });
   mocks.api.play.mockResolvedValue({ success: true });
+  mocks.api.pause.mockResolvedValue({ success: true });
   mocks.api.stop.mockResolvedValue({ success: true });
   mocks.api.seek.mockResolvedValue({ success: true });
-  window.api = { player: mocks.api } as unknown as typeof window.api;
+  window.api = {
+    player: mocks.api,
+    library: { writeTags: mocks.writeTags },
+  } as unknown as typeof window.api;
+});
+
+it("resumes at the stored position before starting audio", async () => {
+  mocks.settings.system.player.autoPlay = true;
+  mocks.status.position = 45000;
+  const player = await import("./index");
+  await player.restoreLastTrack();
+  expect(mocks.api.load).toHaveBeenCalledWith(
+    "A.flac",
+    expect.objectContaining({ autoPlay: false }),
+  );
+  expect(mocks.api.seek).toHaveBeenCalledWith(45000);
+  expect(mocks.api.seek.mock.invocationCallOrder[0]).toBeLessThan(
+    mocks.api.play.mock.invocationCallOrder[0],
+  );
+});
+
+it("keeps a pause requested while a track is being resolved", async () => {
+  const gate = deferred<{ source: string; provider: string }>();
+  mocks.resolve.mockReturnValueOnce(gate.promise);
+  const player = await import("./index");
+  const pending = player.playNow(track("B"));
+  await player.pause();
+  gate.resolve({ source: "B.flac", provider: "local" });
+  await pending;
+  expect(mocks.status.state).toBe("paused");
+  expect(mocks.api.play).not.toHaveBeenCalled();
+});
+
+it("does not resume from a lyric click that finishes after a stop", async () => {
+  const gate = deferred<{ success: boolean }>();
+  mocks.api.seek.mockReturnValueOnce(gate.promise);
+  const player = await import("./index");
+  const pending = player.seek(15000, true);
+  await player.stop();
+  gate.resolve({ success: true });
+  await pending;
+  expect(mocks.api.play).not.toHaveBeenCalled();
+  expect(mocks.api.load).not.toHaveBeenCalled();
+  expect(mocks.status.position).toBe(0);
+});
+
+it("keeps the selected song when the previous song finishes saving tags", async () => {
+  const saved = { ...track("A"), title: "Edited" };
+  const result = { success: true, data: [{ path: saved.path, success: true, track: saved }] };
+  const gate = deferred<typeof result>();
+  mocks.writeTags.mockReturnValueOnce(gate.promise);
+  mocks.status.state = "playing";
+  const player = await import("./index");
+  const pending = player.saveTrackTags([{ path: "A.flac", title: "Edited" }]);
+  await vi.waitFor(() => expect(mocks.writeTags).toHaveBeenCalledOnce());
+  await player.playNow(track("B"));
+  gate.resolve(result);
+  await pending;
+  expect(mocks.applyTrackUpdates).toHaveBeenCalledWith([saved]);
+  expect(mocks.media.track?.id).toBe("B");
+  expect(mocks.api.load).toHaveBeenCalledOnce();
+});
+
+it("keeps the current song paused after a batch removes it and repeated entries", async () => {
+  mocks.tracks.push(track("B"), track("A"), track("C"));
+  const player = await import("./index");
+  await player.purgeDeletedTracks(["A", "B"]);
+  expect(mocks.tracks.map((item) => item.id)).toEqual(["C"]);
+  expect(mocks.api.load).toHaveBeenCalledOnce();
+  expect(mocks.status.currentTrack?.id).toBe("C");
+  expect(mocks.status.state).toBe("paused");
+  await player.removeFromQueue(0);
+  expect(mocks.media.clear).toHaveBeenCalledOnce();
+  expect(mocks.status.playIndex).toBe(-1);
+  expect(mocks.status.state).toBe("stopped");
+});
+
+it("moves an earlier song directly after the current song", async () => {
+  mocks.tracks.push(track("B"), track("C"));
+  mocks.status.playIndex = 1;
+  mocks.media.track = mocks.tracks[1];
+  const player = await import("./index");
+  player.insertToQueue(track("A"));
+  expect(mocks.tracks.map((item) => item.id)).toEqual(["B", "A", "C"]);
+  expect(mocks.status.currentTrack?.id).toBe("B");
+});
+
+it("searches backward when Previous encounters a filtered song", async () => {
+  mocks.tracks.push(track("blocked"), track("C"));
+  mocks.settings.preset.skipKeywordsSongs = true;
+  mocks.status.playIndex = 2;
+  mocks.media.track = mocks.tracks[2];
+  const player = await import("./index");
+  await player.prevTrack();
+  expect(mocks.status.currentTrack?.id).toBe("A");
 });
 
 it("honors Play queued while restoring without autoplay", async () => {

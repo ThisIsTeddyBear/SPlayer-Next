@@ -11,7 +11,7 @@ import type {
 } from "@shared/types/plugin";
 import type { HotkeyActionId, HotkeyBinding, HotkeyConflict } from "@shared/types/hotkey";
 import type { LoadOptions, TrackSource } from "@shared/types/player";
-import type { StreamingServerInput } from "@shared/types/streaming";
+import type { StreamingLibraryUpdate, StreamingServerInput } from "@shared/types/streaming";
 import type { RecognitionConfig, RecognitionEvent } from "@shared/types/recognition";
 import type { PlayEventInput, FavoriteEventInput } from "@shared/types/stats";
 import type {
@@ -312,9 +312,10 @@ const api = {
     startMany: (reqs: unknown[]) => ipcRenderer.invoke("download:startMany", reqs),
     cancel: (taskId: string) => ipcRenderer.invoke("download:cancel", taskId),
     retry: (req: unknown) => ipcRenderer.invoke("download:retry", req),
-    submitResolution: (taskId: string, res: unknown) =>
-      ipcRenderer.invoke("download:resolution", taskId, res),
-    failResolution: (taskId: string) => ipcRenderer.invoke("download:resolveFailed", taskId),
+    submitResolution: (resolutionId: string, res: unknown) =>
+      ipcRenderer.invoke("download:resolution", resolutionId, res),
+    failResolution: (resolutionId: string) =>
+      ipcRenderer.invoke("download:resolveFailed", resolutionId),
     remove: (taskId: string) => ipcRenderer.invoke("download:remove", taskId),
     clearFinished: () => ipcRenderer.invoke("download:clearFinished"),
     list: () => ipcRenderer.invoke("download:list"),
@@ -394,9 +395,9 @@ const api = {
       ipcRenderer.invoke("streaming:sync", serverId, force),
     /**
      */
-    onLibraryUpdated: (callback: (serverId: string) => void) => {
+    onLibraryUpdated: (callback: (update: StreamingLibraryUpdate) => void) => {
       ipcRenderer.removeAllListeners("streaming:libraryUpdated");
-      return subscribe<string>("streaming:libraryUpdated", callback);
+      return subscribe<StreamingLibraryUpdate>("streaming:libraryUpdated", callback);
     },
     search: (serverId: string, query: string) =>
       ipcRenderer.invoke("streaming:search", serverId, query),

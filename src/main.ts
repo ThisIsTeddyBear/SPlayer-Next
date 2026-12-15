@@ -9,6 +9,7 @@ import i18n from "./i18n";
 import { useThemeStore } from "./stores/theme";
 import { useSettingsStore } from "./stores/settings";
 import { useHotkeyStore } from "./stores/hotkey";
+import { useDownloadStore } from "./stores/download";
 import { initPlayer, playFiles, restoreLastTrack } from "./core/player";
 import { handleOrpheus } from "./services/orpheus";
 import { installHotkeyManager } from "./core/hotkey/manager";
@@ -81,6 +82,8 @@ const bootstrapPlayback = async (): Promise<void> => {
 
 // Initialize application
 router.isReady().then(async () => {
+  // 下载可从任意页面发起，首个任务入队前必须能响应地址解析。
+  useDownloadStore();
   // Mount application
   app.mount("#app");
   // Start playback bootstrap service immediately

@@ -19,11 +19,11 @@ export const registerDownloadIpc = (): void => {
     downloadManager.enqueueMany(reqs),
   );
   ipcMain.handle("download:retry", (_evt, req: DownloadRequest) => downloadManager.enqueue(req));
-  ipcMain.handle("download:resolution", (_evt, taskId: string, res: DownloadResolution) =>
-    downloadManager.submitResolution(taskId, res),
+  ipcMain.handle("download:resolution", (_evt, resolutionId: string, res: DownloadResolution) =>
+    downloadManager.submitResolution(resolutionId, res),
   );
-  ipcMain.handle("download:resolveFailed", (_evt, taskId: string) =>
-    downloadManager.failResolution(taskId),
+  ipcMain.handle("download:resolveFailed", (_evt, resolutionId: string) =>
+    downloadManager.failResolution(resolutionId),
   );
   ipcMain.handle("download:cancel", (_evt, taskId: string) => downloadManager.cancel(taskId));
   ipcMain.handle("download:remove", (_evt, taskId: string) => downloadManager.remove(taskId));

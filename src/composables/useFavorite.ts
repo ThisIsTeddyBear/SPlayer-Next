@@ -10,7 +10,7 @@ import i18n from "@/i18n";
  * @param liked 是否已收藏
  */
 const recordFavoriteChange = (track: Track, liked: boolean): void => {
-  window.api.stats.recordFavorite({ track, action: liked ? "add" : "remove" });
+  window.api.stats.recordFavorite({ track: toRaw(track), action: liked ? "add" : "remove" });
 };
 
 /**
@@ -62,7 +62,14 @@ export const useFavorite = () => {
   const toggle = async (track: Track | null | undefined): Promise<void> => {
     if (!track) return;
     if (track.source === "local") {
-      const next = library.toggleLike(track.id);
+      let next: boolean;
+      try {
+        next = await library.toggleLike(track.id);
+      } catch (error) {
+        console.error("[library] toggle favorite failed", error);
+        toast.error(t("liked.toast.failed"));
+        return;
+      }
       recordFavoriteChange(track, next);
       toast.success(t(next ? "liked.toast.added" : "liked.toast.removed"));
       return;

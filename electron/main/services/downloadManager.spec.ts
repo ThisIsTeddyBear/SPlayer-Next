@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
   records: new Map<string, DownloadTask>(),
   fetch: vi.fn(),
+  broadcast: vi.fn(),
   failedDeletion: false,
   failedSidecar: false,
   policy: "skip",
@@ -69,7 +70,7 @@ vi.mock("@main/utils/config", () => ({
   getCoverCacheDir: () => "covers",
   getAppCacheDir: () => "cache",
 }));
-vi.mock("@main/utils/broadcast", () => ({ broadcast: vi.fn() }));
+vi.mock("@main/utils/broadcast", () => ({ broadcast: mocks.broadcast }));
 vi.mock("@main/utils/logger", () => ({
   downloadLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -128,6 +129,27 @@ it("honors skip after the response reveals an existing FLAC destination", async 
   await vi.waitFor(() => expect(mocks.records.get("test")?.status).toBe("done"));
   expect(mocks.files.get(filename)?.toString()).toBe("original");
   expect(mocks.link).not.toHaveBeenCalled();
+  await manager.remove("test");
+  expect(mocks.files.get(filename)?.toString()).toBe("original");
+});
+
+it("ignores a late resolution from a cancelled attempt after retry", async () => {
+  const manager = await import("./downloadManager");
+  const req = { ...request(), url: undefined };
+  manager.enqueue({ ...req });
+  const resolutions = () =>
+    mocks.broadcast.mock.calls.filter(([channel]) => channel === "download:resolve");
+  const first = resolutions()[0][1].resolutionId;
+  manager.cancel(req.taskId);
+  await vi.waitFor(() => expect(mocks.records.get("test")?.status).toBe("canceled"));
+  manager.enqueue({ ...req });
+  const second = resolutions()[1][1].resolutionId;
+  expect(second).not.toBe(first);
+  manager.submitResolution(first, { url: "https://example.test/old" });
+  manager.submitResolution(second, { url: "https://example.test/new" });
+  await vi.waitFor(() => expect(mocks.records.get("test")?.status).toBe("done"));
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(mocks.fetch).toHaveBeenCalledWith("https://example.test/new", expect.anything());
 });
 
 it("does not skip FLAC because an unrelated guessed MP3 filename exists", async () => {
@@ -149,6 +171,8 @@ it("atomically avoids collisions when a destination appears during download", as
   const manager = await import("./downloadManager");
   manager.enqueue(request());
   await vi.waitFor(() => expect(mocks.records.get("test")?.status).toBe("done"));
+  expect(mocks.files.get(filename)?.toString()).toBe("other process");
+  await manager.remove("test");
   expect(mocks.files.get(filename)?.toString()).toBe("other process");
 });
 

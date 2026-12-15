@@ -51,7 +51,7 @@ export const useDownload = () => {
     };
     return {
       taskId: opts.taskId ?? crypto.randomUUID(),
-      track,
+      track: toRaw(track),
       qualityLevel: level,
       coverUrl: track.coverOriginal ?? track.cover,
       tagOptions,

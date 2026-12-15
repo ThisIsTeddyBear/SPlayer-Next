@@ -25,13 +25,11 @@ export const loadCoverForTrack = async (track: Track): Promise<void> => {
     if (!info.enabled || info.status.state !== "ready") continue;
     for (const [source, cap] of Object.entries(info.status.sources)) {
       if (!cap.actions.includes("musicPic")) continue;
-      const resp = await window.api.plugins.matchCover({
-        pluginId: info.manifest.id,
-        source,
-        track,
-      });
+      const resp = await window.api.plugins
+        .matchCover({ pluginId: info.manifest.id, source, track: toRaw(track) })
+        .catch(() => null);
       if (token !== currentToken) return;
-      if (!resp.ok || !resp.data?.url) continue;
+      if (!resp?.ok || !resp.data?.url) continue;
       const media = useMediaStore();
       // 期间可能已切歌
       if (media.track?.id !== track.id) return;

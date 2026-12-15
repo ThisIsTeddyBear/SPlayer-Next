@@ -441,7 +441,8 @@ impl AudioPlayer {
         use crate::shared::Shared;
 
         let auto_play = auto_play.unwrap_or(true);
-        info!(source = %source, auto_play, "Loading audio source");
+        let remote = source.starts_with("http://") || source.starts_with("https://");
+        info!(remote, auto_play, "Loading audio source");
 
         let handle = HttpCancelHandle::new();
         let (
@@ -482,6 +483,10 @@ impl AudioPlayer {
             if let Some(h) = old_threads.join_aux() {
                 let _ = h.join();
             }
+            // 等待旧线程退出期间可能已切歌，避免再打开文件和提取封面。
+            if load_token.load(std::sync::atomic::Ordering::Acquire) != token {
+                anyhow::bail!(LOAD_SUPERSEDED_REASON);
+            }
             let prepared =
                 decoder::prepare_decode(&source_for_decoder, cover_dir.as_deref(), handle)?;
             if load_token.load(std::sync::atomic::Ordering::Acquire) != token {
@@ -496,6 +501,9 @@ impl AudioPlayer {
                 output_generation,
                 failure_callback,
             )?;
+            if load_token.load(std::sync::atomic::Ordering::Acquire) != token {
+                anyhow::bail!(LOAD_SUPERSEDED_REASON);
+            }
             let shared = Shared::new(output.sample_rate(), output.channels());
             shared.set_bit_perfect(output.is_bit_perfect());
             shared.set_normalization_enabled(normalization_enabled);
@@ -521,7 +529,7 @@ impl AudioPlayer {
                 if !player.is_load_token_current(token) {
                     return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
                 }
-                player.clear_pending_load(token);
+                player.stop();
                 return Err(error).into_napi();
             }
         };
@@ -628,12 +636,12 @@ impl AudioPlayer {
         }
         debug!(position, "Seeking audio source");
 
-        let take = {
+        let (take, load_token) = {
             let mut player = self.inner.lock();
-            player.take_for_async_seek()
+            (player.take_for_async_seek(), player.load_token_handle())
         };
         let Some(take) = take else {
-            return Ok(());
+            return Err(Error::from_reason("No decoder available for seeking"));
         };
 
         let SeekTake {
@@ -656,11 +664,16 @@ impl AudioPlayer {
 
         let outcome: SeekOutcome = tokio::task::spawn_blocking(move || {
             let decoder_data = old_threads.join_aux().and_then(|h| h.join().ok());
+            if load_token.load(std::sync::atomic::Ordering::Acquire) != token {
+                return SeekOutcome::Fallback;
+            }
             let mut decoder_data = match decoder_data {
                 Some(d) => d,
                 None => return SeekOutcome::Fallback,
             };
-            if !decoder_data.seek(position) {
+            if !decoder_data.seek(position)
+                || load_token.load(std::sync::atomic::Ordering::Acquire) != token
+            {
                 return SeekOutcome::Fallback;
             }
             let shared = Shared::new(output_sample_rate, output_channels);
@@ -696,26 +709,26 @@ impl AudioPlayer {
                     .commit_seeked(token, position, shared, handle, None)
                     .into_napi()?;
                 if !committed {
-                    info!(position, "Seek was superseded by a newer load, seek, or stop; discarding result");
+                    return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
                 }
                 Ok(())
             }
             SeekOutcome::Fallback => {
                 if !self.inner.lock().is_load_token_current(token) {
-                    info!(position, "Seek failed but was superseded; skipping fallback reload");
-                    return Ok(());
+                    return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
                 }
                 if let Some(src) = current_source {
                     let is_remote = src.starts_with("http://") || src.starts_with("https://");
                     if let Err(e) = self.load(src, Some(was_playing)).await {
-                        if is_cancelled_napi_error(&e) {
-                            return Ok(());
-                        }
-                        if is_remote {
+                        if is_remote && !is_cancelled_napi_error(&e) {
                             self.inner.lock().emit_source_error();
-                            return Ok(());
                         }
                         return Err(e);
+                    }
+                    if position > 0.0 {
+                        return Err(Error::from_reason(
+                            "Source reloaded without reaching seek target",
+                        ));
                     }
                     Ok(())
                 } else {

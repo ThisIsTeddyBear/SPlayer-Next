@@ -297,8 +297,8 @@ defineExpose({ playAll });
                 variant="ghost"
                 circle
                 size="small"
-                :title="t('download.deleteFile')"
-                @click="confirmDelete(item)"
+                :title="item.received ? t('download.deleteFile') : t('download.remove')"
+                @click="item.received ? confirmDelete(item) : downloadStore.remove(item.taskId)"
               >
                 <template #icon><IconLucideTrash2 /></template>
               </SButton>

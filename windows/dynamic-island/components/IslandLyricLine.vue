@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
 import { getWordSweepProgress } from "@shared/utils/lyricSync";
-import { getNowPlayingCurrentMs } from "@windows/shared/composables/useNowPlayingSync";
+import {
+  getNowPlayingCurrentMs,
+  useNowPlayingFrame,
+} from "@windows/shared/composables/useNowPlayingSync";
 import { getLineText, getWordText } from "@shared/utils/lyrics";
 
 const props = defineProps<{
@@ -38,7 +41,6 @@ const setWordRef = (el: Element | { $el?: Element } | null, index: number): void
   }
 };
 
-let rafId = 0;
 let lastWordProgress: string[] = [];
 
 const resetRenderCache = (): void => {
@@ -47,10 +49,7 @@ const resetRenderCache = (): void => {
 };
 
 const renderFrame = (): void => {
-  if (!props.wordByWord) {
-    rafId = 0;
-    return;
-  }
+  if (!props.wordByWord) return;
   const currentMs = getNowPlayingCurrentMs();
   for (let i = 0; i < props.line.words.length; i++) {
     const el = wordRefs[i];
@@ -61,34 +60,10 @@ const renderFrame = (): void => {
       el.style.setProperty("--p", progress);
     }
   }
-  rafId = requestAnimationFrame(renderFrame);
 };
 
-const startRenderLoop = (): void => {
-  if (rafId === 0 && props.wordByWord) {
-    rafId = requestAnimationFrame(renderFrame);
-  }
-};
-
-const stopRenderLoop = (): void => {
-  if (rafId !== 0) {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
-};
-
-watch(
-  () => props.wordByWord,
-  (enabled) => {
-    resetRenderCache();
-    if (enabled) startRenderLoop();
-    else stopRenderLoop();
-  },
-);
-watch(() => props.line, resetRenderCache);
-
-onMounted(startRenderLoop);
-onBeforeUnmount(stopRenderLoop);
+watch([() => props.wordByWord, () => props.line], resetRenderCache);
+useNowPlayingFrame(renderFrame);
 </script>
 
 <template>

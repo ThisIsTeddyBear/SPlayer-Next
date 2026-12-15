@@ -12,6 +12,23 @@ let currentNowPlayingMs = 0;
 
 export const getNowPlayingCurrentMs = (): number => currentNowPlayingMs;
 
+const frames = new Set<() => void>();
+
+/**
+ * 同一窗口的逐字高亮和滚动共用播放时钟，暂停时仅在内容或位置变化后重绘。
+ * @param render - 按当前歌词时间更新行内样式
+ */
+export const useNowPlayingFrame = (render: () => void): void => {
+  onMounted(() => {
+    frames.add(render);
+    if (!document.hidden) render();
+  });
+  onUpdated(() => {
+    if (!document.hidden) render();
+  });
+  onBeforeUnmount(() => frames.delete(render));
+};
+
 export interface NowPlayingSyncOptions {
   /** 选择当前主行索引的算法 */
   pickIndex: (lyric: LyricLine[], time: number) => number;
@@ -49,7 +66,7 @@ export const useNowPlayingSync = (options: NowPlayingSyncOptions): NowPlayingSyn
 
   const resetAnchor = (positionMs: number, sendTimestamp: number): void => {
     const ipcDelay = Math.max(0, Date.now() - sendTimestamp);
-    anchorPos = positionMs + (playing.value ? ipcDelay : 0);
+    anchorPos = positionMs + (playing.value ? ipcDelay * speed : 0);
     anchorPerf = performance.now();
     // currentNowPlayingMs 始终是「叠加 offset 后的歌词时间」，与 syncOnce 保持一致
     currentNowPlayingMs = anchorPos + lyricOffsetMs;
@@ -74,22 +91,32 @@ export const useNowPlayingSync = (options: NowPlayingSyncOptions): NowPlayingSyn
       return;
     }
     const ipcDelay = Math.max(0, Date.now() - sendTimestamp);
-    const candidate = positionMs + ipcDelay;
+    const candidate = positionMs + ipcDelay * speed;
     const projected = anchorPos + (performance.now() - anchorPerf) * speed;
     if (Math.abs(candidate - projected) > SYNC_DRIFT_THRESHOLD) {
       resetAnchor(positionMs, sendTimestamp);
     }
   };
 
-  const applySnapshot = (snap: NowPlayingSnapshot): void => {
+  let snapshotSeq = 0;
+  let positionSeq = 0;
+  let offsetSeq = 0;
+
+  const applySnapshot = (
+    snap: NowPlayingSnapshot,
+    positionVersion = positionSeq,
+    offsetVersion = offsetSeq,
+  ): void => {
     track.value = snap.track;
     const mainLines = snap.lyric.filter((line) => !line.isBG);
     lyric.value = clampLastLineEnd(mainLines, snap.track?.duration);
-    playing.value = snap.playing;
-    speed = snap.speed;
-    lyricOffsetMs = snap.lyricOffsetMs;
+    if (offsetVersion === offsetSeq) lyricOffsetMs = snap.lyricOffsetMs;
+    if (positionVersion === positionSeq) {
+      playing.value = snap.playing;
+      speed = snap.speed;
+      resetAnchor(snap.position, snap.sendTimestamp);
+    }
     primaryIndex.value = -1;
-    resetAnchor(snap.position, snap.sendTimestamp);
   };
 
   const syncOnce = (): void => {
@@ -97,53 +124,73 @@ export const useNowPlayingSync = (options: NowPlayingSyncOptions): NowPlayingSyn
     currentNowPlayingMs = next + lyricOffsetMs;
     const idx = pickIndex(lyric.value, currentNowPlayingMs);
     if (idx !== primaryIndex.value) primaryIndex.value = idx;
+    for (const render of frames) render();
   };
 
   const tick = (): void => {
     syncOnce();
-    rafId = playing.value ? requestAnimationFrame(tick) : null;
+    rafId = playing.value && lyric.value.length ? requestAnimationFrame(tick) : null;
   };
 
   const kickTick = (): void => {
-    if (rafId !== null) return;
+    if (rafId !== null || document.hidden) return;
     rafId = requestAnimationFrame(tick);
   };
 
   const unsubscribers: Array<() => void> = [];
 
-  onMounted(async () => {
+  const refresh = async (): Promise<void> => {
+    const seq = ++snapshotSeq;
+    const positionVersion = positionSeq;
+    const offsetVersion = offsetSeq;
     try {
       const snap = await window.api.nowPlaying.requestSnapshot();
-      applySnapshot(snap);
+      if (seq !== snapshotSeq) return;
+      applySnapshot(snap, positionVersion, offsetVersion);
+      kickTick();
     } catch (error) {
       console.error(`[${logTag}] requestSnapshot failed`, error);
     }
+  };
 
+  const stopTick = (): void => {
+    snapshotSeq++;
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.hidden) stopTick();
+    else void refresh();
+  };
+
+  onMounted(() => {
     unsubscribers.push(
       window.api.nowPlaying.onLyricChange((snap) => {
+        snapshotSeq++;
         applySnapshot(snap);
         kickTick();
       }),
       window.api.nowPlaying.onPositionSync((data) => {
+        positionSeq++;
+        if (data.seeked || playing.value !== data.playing) anchorInitialized = false;
         playing.value = data.playing;
         applyAnchor(data.position, data.sendTimestamp, data.speed);
         kickTick();
       }),
       window.api.nowPlaying.onLyricOffsetChange(({ offsetMs }) => {
+        offsetSeq++;
         lyricOffsetMs = offsetMs;
-        // 暂停时主动重算一次
-        syncOnce();
+        kickTick();
       }),
     );
-
-    kickTick();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void refresh();
   });
 
   onBeforeUnmount(() => {
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    stopTick();
     for (const off of unsubscribers) off();
   });
 

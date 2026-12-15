@@ -2,6 +2,7 @@
 import { useDataStore } from "@/stores/data";
 import { useLibraryStore } from "@/stores/library";
 import { useStatusStore } from "@/stores/status";
+import type { Track } from "@shared/types/player";
 import IconLucideAudioWaveform from "~icons/lucide/audio-waveform";
 import IconLucideHistory from "~icons/lucide/history";
 import IconLucideSearch from "~icons/lucide/search";
@@ -22,21 +23,22 @@ const query = computed(() => searchQuery.value.trim().toLocaleLowerCase());
 
 const suggestions = computed(() => {
   if (!query.value) return [];
-  return library.tracks
-    .filter((track) => {
-      const searchable = [
-        track.title,
-        track.comment,
-        track.album?.name,
-        track.album?.artist,
-        ...track.artists.map((artist) => artist.name),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLocaleLowerCase();
-      return searchable.includes(query.value);
-    })
-    .slice(0, 12);
+  const matches: Track[] = [];
+  for (const track of library.tracks) {
+    const searchable = [
+      track.title,
+      track.comment,
+      track.album?.name,
+      track.album?.artist,
+      ...track.artists.map((artist) => artist.name),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLocaleLowerCase();
+    if (searchable.includes(query.value)) matches.push(track);
+    if (matches.length === 12) break;
+  }
+  return matches;
 });
 
 const submit = (value = searchQuery.value): void => {
@@ -53,13 +55,9 @@ const onSearchKeydown = (event: KeyboardEvent): void => {
   submit();
 };
 
-const openSearch = async (): Promise<void> => {
-  dialogOpen.value = true;
-  if (!library.initialized) await library.load();
-};
-
 watch(dialogOpen, (open) => {
   if (!open) searchQuery.value = "";
+  else if (!library.initialized) void library.load().catch(console.error);
 });
 </script>
 
@@ -69,7 +67,7 @@ watch(dialogOpen, (open) => {
       type="button"
       :aria-label="t('nav.searchPlaceholder')"
       class="app-no-drag w-60 h-10 px-4 cursor-pointer flex items-center gap-2 rounded-full border border-solid bg-on-surface/3 border-on-surface/15 hover:bg-on-surface/10 hover:border-on-surface/25 transition-colors duration-250 select-none"
-      @click="openSearch"
+      @click="dialogOpen = true"
     >
       <IconLucideSearch class="size-4 text-on-surface-variant/50 shrink-0" />
       <span class="flex-1 min-w-0 truncate text-left text-base text-on-surface-variant/40">

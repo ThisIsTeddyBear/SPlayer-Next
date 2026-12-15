@@ -88,6 +88,10 @@ impl InnerPlayer {
             shared.drain_buffer();
         }
         self.shared = None;
+        // 在新音源提交前，系统播放键不能复活已拆除的旧解码器。
+        self.current_source = None;
+        self.state = PlayerState::Idle;
+        self.audio_duration = 0.0;
         self.cover_raw = None;
         self.seek_base = 0.0;
         self.fft.reset();
@@ -117,12 +121,6 @@ impl InnerPlayer {
 
     pub fn tempo_handle(&self) -> Arc<Mutex<StretchProcessor>> {
         Arc::clone(&self.tempo)
-    }
-
-    pub fn clear_pending_load(&mut self, token: u64) {
-        if self.is_load_token_current(token) {
-            self.pending_load_handle = None;
-        }
     }
 
     ///
@@ -288,6 +286,7 @@ impl InnerPlayer {
                 if let Some(cancel) = self.pending_load_handle.take() {
                     cancel.cancel();
                 }
+                self.current_source = Some(source.to_string());
                 self.enter_paused_for_recovery();
                 return Err(error);
             }

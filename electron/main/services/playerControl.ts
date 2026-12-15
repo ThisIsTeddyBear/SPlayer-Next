@@ -6,6 +6,8 @@
  */
 
 import { getPlayer } from "@main/services/engine";
+import * as mediaService from "@main/services/media";
+import * as nowPlaying from "@main/services/nowPlaying";
 import { sendToMain } from "@main/utils/broadcast";
 import { toMs } from "@main/utils/time";
 import type { ShuffleMode, RepeatMode, Track } from "@shared/types/player";
@@ -14,25 +16,57 @@ import {
   clearPlaybackTimeline,
   getPlaybackGeneration,
   isCurrentPlaybackLoad,
+  toDisplayDurationMs,
   toDisplayPositionMs,
   toEnginePositionMs,
 } from "./playbackTimeline";
 
+let seekSequence = 0;
+let activeSeek: { generation: number; operation: Promise<void> } | undefined;
+
+export const isSeekPending = (): boolean => activeSeek?.generation === getPlaybackGeneration();
+
 /**
- * 跳转（毫秒）
- *
- * 返回的 Promise 透传引擎结果：WS/REST 等外部入口据此反馈失败；插件侧即发即忘，自行忽略即可。
- * @param positionMs - 目标位置（毫秒）
+ * 原生跳转期间解码器暂时被取走，同一首歌只在它归还后执行最新请求。
+ * @param positionMs - 分轨内的目标位置（毫秒）
+ * @param notifyRenderer - 外部控制需要单独通知主窗口
+ * @returns 实际目标位置，被更新的请求取代时返回 null
  */
-const seek = async (positionMs: number): Promise<void> => {
+export const seekPlayback = async (
+  positionMs: number,
+  notifyRenderer: boolean,
+): Promise<number | null> => {
   const generation = getPlaybackGeneration();
   const enginePosition = toEnginePositionMs(positionMs);
-  await getPlayer().seek(enginePosition / 1000);
-  if (!isCurrentPlaybackLoad(generation)) throw new Error("Track changed during seek");
-  sendToMain("player:event", {
-    type: "seek",
-    data: { position: toDisplayPositionMs(enginePosition) },
+  const seq = ++seekSequence;
+  const current = () => seq === seekSequence && isCurrentPlaybackLoad(generation);
+  if (activeSeek?.generation === generation) {
+    await activeSeek.operation.catch(() => {});
+    if (!current()) return null;
+  }
+  const player = getPlayer();
+  const duration = toMs(player.getDuration());
+  const target = duration > 0 ? Math.min(enginePosition, duration) : enginePosition;
+  const operation = player.seek(target / 1000);
+  activeSeek = { generation, operation };
+  try {
+    await operation;
+  } catch (error) {
+    if (!current()) return null;
+    throw error;
+  } finally {
+    if (activeSeek?.operation === operation) activeSeek = undefined;
+  }
+  if (!current()) return null;
+  const position = toDisplayPositionMs(target);
+  nowPlaying.onPosition(position, player.getStatus().state === "playing", true);
+  mediaService.setTimeline({
+    currentMs: position,
+    totalMs: toDisplayDurationMs(duration),
+    seeked: true,
   });
+  if (notifyRenderer) sendToMain("player:event", { type: "seek", data: { position } });
+  return position;
 };
 
 export const playerControl = {
@@ -56,7 +90,9 @@ export const playerControl = {
     sendToMain("player:event", { type: "playTrack", data: { track } }),
   addToQueue: (tracks: Track[], position: "next" | "end"): void =>
     sendToMain("player:event", { type: "addToQueue", data: { tracks, position } }),
-  seek,
+  seek: async (positionMs: number): Promise<void> => {
+    if ((await seekPlayback(positionMs, true)) === null) throw new Error("Seek superseded");
+  },
   setVolume: (volume: number): void => {
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) throw new Error("Invalid volume");
     getPlayer().setVolume(volume);

@@ -64,8 +64,12 @@ const loadStreamingLyric = async (
   else commit(token, null, null);
 };
 
-export const beginLoad = (): number => {
+export const cancelLyricLoad = (): void => {
   currentToken++;
+};
+
+export const beginLoad = (): number => {
+  cancelLyricLoad();
   useMediaStore().resetLyricState();
   return currentToken;
 };

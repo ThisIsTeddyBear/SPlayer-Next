@@ -107,13 +107,14 @@ const handleReconnect = async (): Promise<void> => {
   }
 };
 
-/** 刷新当前 tab 数据 */
-const refreshKey = ref(0);
-const handleRefresh = (): void => {
-  refreshKey.value++;
-};
-
-provide("streamingRefreshKey", refreshKey);
+// 四个缓存的子页面共用同一次媒体库同步。
+watch(
+  [isConnected, activeServerId],
+  ([connected]) => {
+    if (connected) void streaming.refreshLibrary();
+  },
+  { immediate: true },
+);
 
 const moreMenuItems = computed<DropdownMenuItem[]>(() => [
   {
@@ -155,7 +156,7 @@ const handleMoreMenu = (key: string): void => {
               :model-value="activeServerId ?? ''"
               :options="serverOptions"
               round
-              :disabled="loading || reconnecting || servers.length <= 1"
+              :disabled="reconnecting || servers.length <= 1"
               @update:model-value="handleServerSelect"
             />
           </div>
@@ -163,7 +164,7 @@ const handleMoreMenu = (key: string): void => {
             variant="secondary"
             circle
             :disabled="!isConnected || loading"
-            @click="handleRefresh"
+            @click="streaming.refreshLibrary(true)"
           >
             <template #icon>
               <IconLucideRefreshCw :class="{ 'animate-spin': loading }" />

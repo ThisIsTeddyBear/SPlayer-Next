@@ -166,9 +166,9 @@ const stopCapture = (): void => {
   }
 };
 
-// 暂停时停止 FFT 推送 + RAF 重绘
+const visibility = useDocumentVisibility();
 watch(
-  () => status.isPlaying,
+  () => status.isPlaying && visibility.value === "visible",
   (playing) => {
     if (playing) startCapture();
     else stopCapture();

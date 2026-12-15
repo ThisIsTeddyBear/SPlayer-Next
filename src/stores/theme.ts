@@ -115,7 +115,8 @@ export const useThemeStore = defineStore(
 
     /** 重新提取背景图主色 */
     const refreshImageColor = async (src: string): Promise<void> => {
-      imageBackgroundColor.value = src ? await extractColorFromImageUrl(src) : null;
+      const color = src ? await extractColorFromImageUrl(src) : null;
+      if (imageBackground.src === src) imageBackgroundColor.value = color;
     };
 
     /** 初始化 */

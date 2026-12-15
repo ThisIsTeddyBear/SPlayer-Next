@@ -192,13 +192,15 @@ const localResults = (tab: TabKey): Array<Track | CoverItem> => {
   return [];
 };
 
+const results = computed(() => localResults(activeTab.value));
+
 /**
  * 拉取指定 tab
  * @param tab - 要拉取的 tab
  * @param append - 是否追加下一页
  */
-const fetchTab = async (tab: TabKey, append: boolean): Promise<void> => {
-  if (!keyword.value) return;
+const fetchTab = (tab: TabKey, append: boolean): void => {
+  if (!keyword.value || tab !== activeTab.value) return;
   const state = states[tab];
   if (append) {
     if (!state.loaded || state.loadingMore || !state.hasMore) return;
@@ -209,7 +211,7 @@ const fetchTab = async (tab: TabKey, append: boolean): Promise<void> => {
   }
   error.value = "";
   try {
-    const all = localResults(tab);
+    const all = results.value;
     const offset = append ? state.items.length : 0;
     const items = all.slice(offset, offset + PAGE_SIZE).map((item) => markRaw(item));
     if (append) (state.items as Array<Track | CoverItem>).push(...items);
@@ -261,9 +263,14 @@ const syncFromRoute = (): void => {
   }
 };
 
-watch(() => [route.name, route.query.q, route.query.tab, libraryStore.tracks], syncFromRoute, {
-  immediate: true,
-});
+watch(
+  [() => route.name, () => route.query.q, () => route.query.tab, () => libraryStore.tracks],
+  ([, , , tracks], previous) => {
+    if (tracks !== previous?.[3]) resetStates();
+    syncFromRoute();
+  },
+  { immediate: true },
+);
 
 const onTabSwitch = (key: string): void => {
   router.replace({ query: { ...route.query, tab: key } });

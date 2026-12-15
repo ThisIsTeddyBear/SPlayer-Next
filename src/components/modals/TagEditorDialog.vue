@@ -43,6 +43,11 @@ const fileMeta = computed(() => {
 const original = shallowRef<TrackTags | null>(null);
 const loading = ref(false);
 const saving = ref(false);
+const matching = ref(false);
+const candidates = shallowRef<MetadataCandidate[]>([]);
+const candidatesVisible = ref(false);
+let editorVersion = 0;
+let candidateVersion = 0;
 
 /** 表单状态 */
 const form = reactive({
@@ -106,27 +111,45 @@ const resetForm = (tags: TrackTags | null): void => {
 
 /** 打开时读取文件标签回填 */
 watch(
-  () => props.open,
-  async (open) => {
-    if (!open || !props.track?.path || props.track.cuePath) return;
-    loading.value = true;
+  [() => props.open, () => props.track?.path, () => props.track?.cuePath] as const,
+  async ([open, path, cuePath]) => {
+    const version = ++editorVersion;
+    matching.value = false;
+    loading.value = false;
     original.value = null;
     resetForm(null);
-    const result = await window.api.library.readTags(props.track.path);
-    loading.value = false;
-    if (!result.success || !result.data) {
-      if (result.error) handleError(result.error);
+    if (!open || !path || cuePath) return;
+    loading.value = true;
+    try {
+      const result = await window.api.library.readTags(path);
+      if (version !== editorVersion) return;
+      if (!result.success || !result.data) {
+        if (result.error) handleError(result.error);
+        emit("update:open", false);
+        return;
+      }
+      original.value = result.data;
+      resetForm(result.data);
+    } catch {
+      if (version !== editorVersion) return;
+      handleError("UNKNOWN");
       emit("update:open", false);
-      return;
+    } finally {
+      if (version === editorVersion) loading.value = false;
     }
-    original.value = result.data;
-    resetForm(result.data);
   },
+  { immediate: true },
 );
+
+onBeforeUnmount(() => {
+  editorVersion++;
+});
 
 /** 选择新封面 */
 const pickCover = async (): Promise<void> => {
+  const version = editorVersion;
   const result = await window.api.library.pickCoverImage();
+  if (version !== editorVersion) return;
   if (!result.success || !result.data) {
     if (result.error) handleError(result.error);
     return;
@@ -141,7 +164,9 @@ const applyCoverToAlbum = async (): Promise<void> => {
   const track = props.track;
   if (!canApplyCoverToAlbum.value || !track?.album?.name) return;
 
+  const version = editorVersion;
   const result = await window.api.library.getAlbumTracks(track.album.name);
+  if (version !== editorVersion) return;
   const albumTracks = (result.success ? result.data : undefined)?.filter(
     (item) => item.source === "local" && !!item.path && !item.cuePath,
   );
@@ -155,16 +180,18 @@ const applyCoverToAlbum = async (): Promise<void> => {
     }),
     type: "warning",
   });
-  if (!confirmed) return;
+  if (!confirmed || version !== editorVersion || !canApplyCoverToAlbum.value) return;
 
   const coverEdit = newCoverPath.value
     ? { coverPath: newCoverPath.value }
     : { coverUrl: newCoverUrl.value ?? undefined };
   saving.value = true;
-  const outcomes = await player.saveTrackTags(
-    albumTracks.map((item) => ({ path: item.path!, ...coverEdit })),
-  );
-  saving.value = false;
+  const outcomes = await player
+    .saveTrackTags(albumTracks.map((item) => ({ path: item.path!, ...coverEdit })))
+    .finally(() => {
+      saving.value = false;
+    });
+  if (version !== editorVersion) return;
 
   const updated = outcomes?.filter((outcome) => outcome.success).length ?? 0;
   const updatedTracks = outcomes?.filter((o) => o.success && o.track).map((o) => o.track!) ?? [];
@@ -190,14 +217,12 @@ const providerOptions: { value: MetadataProvider; label: string }[] = [
   { value: "netease", label: "NCM" },
 ];
 
-const matching = ref(false);
-const candidates = shallowRef<MetadataCandidate[]>([]);
-const candidatesVisible = ref(false);
-
 /** 用表单当前的标题和艺术家搜索本地候选 */
 const handleOnlineMatch = async (): Promise<void> => {
   const keyword = `${form.title.trim()} ${form.artist.trim()}`.trim();
   if (!keyword || matching.value) return;
+  const version = editorVersion;
+  candidateVersion++;
   matching.value = true;
   try {
     const result = await window.api.library.searchMetadata({
@@ -205,14 +230,15 @@ const handleOnlineMatch = async (): Promise<void> => {
       title: form.title,
       artist: form.artist,
     });
+    if (version !== editorVersion) return;
     if (!result.success || !result.data) throw new Error(result.error);
     candidates.value = result.data;
     candidatesVisible.value = result.data.length > 0;
     if (result.data.length === 0) toast.info(t("tagEditor.noMatches"));
   } catch {
-    toast.error(t("errors.NETWORK_ERROR"));
+    if (version === editorVersion) toast.error(t("errors.NETWORK_ERROR"));
   } finally {
-    matching.value = false;
+    if (version === editorVersion) matching.value = false;
   }
 };
 
@@ -249,6 +275,8 @@ const setReplaceCoverFromMatch = (replace: boolean): void => {
 
 /** 回填候选到表单 */
 const applyCandidate = async (candidate: MetadataCandidate): Promise<void> => {
+  const version = editorVersion;
+  const request = ++candidateVersion;
   form.title = candidate.title;
   form.artist = candidate.artist;
   if (candidate.album) form.album = candidate.album;
@@ -259,6 +287,7 @@ const applyCandidate = async (candidate: MetadataCandidate): Promise<void> => {
   candidatesVisible.value = false;
 
   const detail = await window.api.library.getMetadataDetail(candidate.provider, candidate.id);
+  if (version !== editorVersion || request !== candidateVersion || saving.value) return;
   if (!detail.success || !detail.data) return;
 
   const data = detail.data;
@@ -318,8 +347,11 @@ const handleSave = async (): Promise<void> => {
 
   // 批量写入标签
   saving.value = true;
-  const outcomes = await player.saveTrackTags([edit]);
-  saving.value = false;
+  const version = editorVersion;
+  const outcomes = await player.saveTrackTags([edit]).finally(() => {
+    saving.value = false;
+  });
+  if (version !== editorVersion) return;
 
   const outcome = outcomes?.[0];
   if (outcome?.success) {

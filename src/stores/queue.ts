@@ -19,7 +19,7 @@ const restoreQueueItem = (value: PersistedQueueItem): PlaybackQueueItem => {
 };
 
 const createQueueItem = (track: Track, context?: PlaybackContext): PlaybackQueueItem =>
-  context ? { track, context } : { track };
+  context ? { track: toRaw(track), context: toRaw(context) } : { track: toRaw(track) };
 
 export const queueEntries = shallowRef<PlaybackQueueItem[]>([]);
 
@@ -27,7 +27,7 @@ export const queue = computed<Track[]>(() => queueEntries.value.map((item) => it
 
 export const originalQueue = shallowRef<PlaybackQueueItem[] | null>(null);
 
-export const queueLength = computed(() => queue.value.length);
+export const queueLength = computed(() => queueEntries.value.length);
 
 const save = (): void => {
   db.setItem("playList", toRaw(queueEntries.value)).catch(console.error);
@@ -35,12 +35,13 @@ const save = (): void => {
 };
 
 export const restoreQueue = async (): Promise<void> => {
+  const initial = queueEntries.value;
   try {
     const [list, original] = await Promise.all([
       db.getItem<PersistedQueueItem[]>("playList"),
       db.getItem<PersistedQueueItem[] | null>("originalPlayList"),
     ]);
-    if (!list?.length) return;
+    if (!list?.length || initial !== queueEntries.value) return;
     queueEntries.value = list.map(restoreQueueItem);
     originalQueue.value = original?.map(restoreQueueItem) ?? null;
   } catch (e) {
@@ -92,7 +93,7 @@ export const insertManyToQueue = (
  */
 export const updateQueueTracks = (updates: readonly Track[]): void => {
   if (updates.length === 0) return;
-  const byId = new Map(updates.map((item) => [item.id, item]));
+  const byId = new Map(updates.map((item) => [item.id, toRaw(item)]));
   const touched =
     queueEntries.value.some(
       (item) => byId.has(item.track.id) && byId.get(item.track.id) !== item.track,
@@ -134,11 +135,9 @@ export const updateQueueItem = (index: number, track: Track, context?: PlaybackC
 
 /**
  */
-export const removeServerTracks = (serverId: string): void => {
-  const belongsToServer = (track: Track): boolean =>
-    track.source === "streaming" && track.serverId === serverId;
-  const next = queueEntries.value.filter((item) => !belongsToServer(item.track));
-  const nextOriginal = originalQueue.value?.filter((item) => !belongsToServer(item.track)) ?? null;
+export const removeMatchingTracks = (matches: (track: Track) => boolean): void => {
+  const next = queueEntries.value.filter((item) => !matches(item.track));
+  const nextOriginal = originalQueue.value?.filter((item) => !matches(item.track)) ?? null;
   if (
     next.length === queueEntries.value.length &&
     nextOriginal?.length === originalQueue.value?.length

@@ -89,14 +89,13 @@ export type DownloadResolution = Required<Pick<DownloadRequest, "url">> &
 /** 主进程 → 渲染层的解析请求载荷（轮到下载但缺少 URL 时下发） */
 export type DownloadResolvePayload = Pick<
   DownloadRequest,
-  | "taskId"
   | "track"
   | "qualityLevel"
   | "tagOptions"
   | "coverUrl"
   | "usePlaybackForDownload"
   | "lyricFileFormat"
->;
+> & { resolutionId: string };
 
 /** 入队结果；ok 为 false 时 reason 说明原因 */
 export interface EnqueueResult {
@@ -118,9 +117,9 @@ export interface DownloadApi {
   getDir: () => Promise<string>;
   resetDir: () => Promise<string>;
   /** 回传即时解析结果（主进程 download:resolve 的应答） */
-  submitResolution: (taskId: string, res: DownloadResolution) => Promise<void>;
+  submitResolution: (resolutionId: string, res: DownloadResolution) => Promise<void>;
   /** 上报即时解析失败，任务标记为 failed */
-  failResolution: (taskId: string) => Promise<void>;
+  failResolution: (resolutionId: string) => Promise<void>;
   onProgress: (callback: (data: DownloadProgress) => void) => () => void;
   onState: (callback: (task: DownloadTask) => void) => () => void;
   onResolve: (callback: (payload: DownloadResolvePayload) => void) => () => void;

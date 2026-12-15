@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   pause: vi.fn(),
   send: vi.fn(),
   timeline: vi.fn(),
+  position: vi.fn(),
 }));
 const engine = {
   getDuration: () => 120,
@@ -53,7 +54,7 @@ vi.mock("@main/services/media", () => ({
   setTimeline: mocks.timeline,
   setPlayState: vi.fn(),
 }));
-vi.mock("@main/services/nowPlaying", () => ({ onPosition: vi.fn() }));
+vi.mock("@main/services/nowPlaying", () => ({ onPosition: mocks.position }));
 vi.mock("@main/utils/fetchBytes", () => ({ fetchBytes: vi.fn() }));
 vi.mock("@main/services/thumbar", () => ({ getThumbar: () => null }));
 vi.mock("@main/services/tray", () => ({}));
@@ -123,6 +124,39 @@ it("returns the bounded authoritative position after a CUE seek", async () => {
   const result = await mocks.handlers.get("player:seek")!(null, 100000);
   expect(mocks.seek).toHaveBeenCalledWith(90);
   expect(result).toEqual({ success: true, data: { position: 30000 } });
+});
+
+it("serializes overlapping seeks and publishes only the latest paused position", async () => {
+  mocks.state = "paused";
+  let finish!: () => void;
+  mocks.seek.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+  const seek = mocks.handlers.get("player:seek")!;
+  const first = seek(null, 1000);
+  const second = seek(null, 2000);
+  const last = seek(null, 3000);
+  expect(mocks.seek).toHaveBeenCalledOnce();
+  finish();
+  const results = await Promise.all([first, second, last]);
+  expect(mocks.seek.mock.calls).toEqual([[1], [3]]);
+  expect(results.map((result) => result.success)).toEqual([false, false, true]);
+  expect(mocks.timeline).toHaveBeenCalledOnce();
+  expect(mocks.position).toHaveBeenCalledOnce();
+  expect(mocks.position).toHaveBeenCalledWith(3000, false, true);
+});
+
+it("drops queued seeks when playback moves to another track", async () => {
+  const timeline = await import("@main/services/playbackTimeline");
+  let finish!: () => void;
+  mocks.seek.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+  const seek = mocks.handlers.get("player:seek")!;
+  const first = seek(null, 1000);
+  const second = seek(null, 2000);
+  timeline.beginPlaybackLoad();
+  finish();
+  await Promise.all([first, second]);
+  expect(mocks.seek).toHaveBeenCalledOnce();
+  expect(mocks.timeline).not.toHaveBeenCalled();
+  expect(mocks.position).not.toHaveBeenCalled();
 });
 
 it("does not announce a successful system seek if the engine fails", async () => {

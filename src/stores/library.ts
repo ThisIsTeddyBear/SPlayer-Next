@@ -19,16 +19,32 @@ export const useLibraryStore = defineStore("library", () => {
   const likedOrderedIds = shallowRef<string[]>([]);
   const likedIdSet = shallowRef<Set<string>>(new Set());
 
-  const persistLiked = (): void => {
-    trackDb.setItem(LIKED_IDS_KEY, [...likedOrderedIds.value]).catch(() => {});
+  // 首页和系统媒体控件都能收藏，不能等到用户打开曲库后才读取已有收藏。
+  let likesReady: Promise<void> | undefined;
+  const loadLikes = (): Promise<void> => {
+    likesReady ??= trackDb
+      .getItem<string[]>(LIKED_IDS_KEY)
+      .then((ids) => {
+        if (!Array.isArray(ids)) return;
+        likedOrderedIds.value = ids;
+        likedIdSet.value = new Set(ids);
+      })
+      .catch((error) => {
+        likesReady = undefined;
+        throw error;
+      });
+    return likesReady;
   };
+  void loadLikes().catch(console.error);
 
   const isLiked = (trackId: string): boolean => likedIdSet.value.has(trackId);
 
   /**
    */
-  const toggleLike = (trackId: string): boolean => {
+  const toggleLike = async (trackId: string): Promise<boolean> => {
     if (!trackId) return false;
+    await loadLikes();
+    const previous = likedOrderedIds.value;
     const next = new Set(likedIdSet.value);
     if (next.has(trackId)) {
       next.delete(trackId);
@@ -38,7 +54,15 @@ export const useLibraryStore = defineStore("library", () => {
       likedOrderedIds.value = [trackId, ...likedOrderedIds.value];
     }
     likedIdSet.value = next;
-    persistLiked();
+    try {
+      await trackDb.setItem(LIKED_IDS_KEY, likedOrderedIds.value);
+    } catch (error) {
+      if (likedIdSet.value === next) {
+        likedOrderedIds.value = previous;
+        likedIdSet.value = new Set(previous);
+      }
+      throw error;
+    }
     return next.has(trackId);
   };
 
@@ -61,16 +85,16 @@ export const useLibraryStore = defineStore("library", () => {
     artistAvatars.value = { ...artistAvatars.value, [key]: avatar };
   };
 
+  let unsubscribeImages: (() => void) | undefined;
   const loadArtistAvatars = async (artistNames?: readonly string[]): Promise<void> => {
-    const names = artistNames
-      ? [...new Set(artistNames)]
-      : [...new Set(tracks.value.flatMap((track) => track.artists.map((artist) => artist.name)))];
+    const names = [
+      ...new Set(artistNames ?? tracks.value.flatMap((t) => t.artists.map((a) => a.name))),
+    ].filter((name) => !getArtistAvatar(name));
     if (!names.length) return;
-    const unsubscribe = window.api.library.onArtistImage(({ artistName, image }) => {
+    unsubscribeImages ??= window.api.library.onArtistImage(({ artistName, image }) => {
       setArtistAvatar(artistName, image);
     });
     const response = await window.api.library.prefetchArtistImages(names);
-    unsubscribe();
     if (!response.success || !response.data) return;
     artistAvatars.value = { ...artistAvatars.value, ...response.data };
   };
@@ -86,31 +110,43 @@ export const useLibraryStore = defineStore("library", () => {
     trackDb.setItem("tracks", toRaw(items)).catch(() => {});
   };
 
-  const load = async (): Promise<void> => {
-    const [cached, likedCached] = await Promise.all([
+  let tracksRevision = 0;
+  const refreshTracks = async (): Promise<void> => {
+    const revision = ++tracksRevision;
+    const res = await window.api.library.getTracks();
+    if (revision !== tracksRevision || !res.success || !res.data) return;
+    tracks.value = res.data;
+    cacheTracks(res.data);
+    void loadArtistAvatars().catch(console.error);
+  };
+
+  let pendingLoad: Promise<void> | undefined;
+  const load = (): Promise<void> => {
+    if (pendingLoad) return pendingLoad;
+    pendingLoad = loadLibrary().finally(() => {
+      pendingLoad = undefined;
+    });
+    return pendingLoad;
+  };
+
+  const loadLibrary = async (): Promise<void> => {
+    const revision = tracksRevision;
+    const initialDirs = scanDirs.value;
+    const [cached] = await Promise.all([
       trackDb.getItem<Track[]>("tracks").catch(() => null),
-      trackDb.getItem<string[]>(LIKED_IDS_KEY).catch(() => null),
+      loadLikes().catch(console.error),
     ]);
-    if (cached?.length) tracks.value = cached;
-    if (Array.isArray(likedCached)) {
-      likedOrderedIds.value = likedCached;
-      likedIdSet.value = new Set(likedCached);
+    if (!initialized.value && revision === tracksRevision && cached?.length) tracks.value = cached;
+    const [, dirsRes] = await Promise.all([refreshTracks(), window.api.library.getScanDirs()]);
+    if (scanDirs.value === initialDirs && dirsRes.success && dirsRes.data) {
+      scanDirs.value = dirsRes.data;
     }
-    const [tracksRes, dirsRes] = await Promise.all([
-      window.api.library.getTracks(),
-      window.api.library.getScanDirs(),
-    ]);
-    if (tracksRes.success && tracksRes.data) {
-      tracks.value = tracksRes.data;
-      cacheTracks(tracksRes.data);
-    }
-    if (dirsRes.success && dirsRes.data) scanDirs.value = dirsRes.data;
     initialized.value = true;
-    loadArtistAvatars();
   };
 
   const startScan = async (incremental = true): Promise<void> => {
     if (scanning.value) return;
+    subscribeScanProgress();
     scanning.value = true;
     scanProgress.value = { phase: "scanning", total: 0, scanned: 0 };
     try {
@@ -141,49 +177,45 @@ export const useLibraryStore = defineStore("library", () => {
   };
 
   const removeScanDir = async (dir: string): Promise<void> => {
-    await window.api.library.removeScanDir(dir);
+    const result = await window.api.library.removeScanDir(dir);
+    if (!result.success) return;
     scanDirs.value = scanDirs.value.filter((d) => d !== dir);
     if (scanning.value) {
       scanning.value = false;
       scanProgress.value = null;
     }
-    const res = await window.api.library.getTracks();
-    if (res.success && res.data) {
-      tracks.value = res.data;
-      cacheTracks(res.data);
-      loadArtistAvatars();
-    }
+    await refreshTracks();
   };
 
   let unsubscribe: (() => void) | null = null;
 
   const subscribeScanProgress = (): void => {
-    unsubscribe?.();
+    if (unsubscribe) return;
     unsubscribe = window.api.library.onScanProgress((data) => {
       scanProgress.value = data;
       if (data.phase === "done") {
         scanning.value = false;
-        window.api.library.getTracks().then((res) => {
-          if (res.success && res.data) {
-            tracks.value = res.data;
-            cacheTracks(res.data);
-            loadArtistAvatars();
-          }
-        });
+        void refreshTracks().catch(console.error);
       } else if (data.phase === "error") {
         scanning.value = false;
       }
     });
   };
 
-  const unsubscribeScanProgress = (): void => {
+  onScopeDispose(() => {
     unsubscribe?.();
-    unsubscribe = null;
-  };
+    unsubscribeImages?.();
+  });
 
-  const deleteTracks = async (paths: string[]): Promise<{ deleted: number; failed: number }> => {
+  const deleteTracks = async (paths: string[], selected: readonly Track[]) => {
+    // 主进程会在移动文件前取消扫描，不再发送完成事件。
+    if (scanning.value) {
+      scanning.value = false;
+      scanProgress.value = null;
+    }
     const res = await window.api.library.deleteTracks(paths);
-    if (res.success && res.data) {
+    if (res.success && res.data?.deletedPaths.length) {
+      ++tracksRevision;
       const pathSet = new Set(res.data.deletedPaths);
       const deletedIds = new Set(
         tracks.value
@@ -193,18 +225,22 @@ export const useLibraryStore = defineStore("library", () => {
           )
           .map((t) => t.id),
       );
+      for (const track of selected) {
+        if (track.path && pathSet.has(track.path)) deletedIds.add(track.id);
+      }
       const remaining = tracks.value.filter((t) => !deletedIds.has(t.id));
       tracks.value = remaining;
-      cacheTracks(remaining);
+      if (initialized.value) cacheTracks(remaining);
+      await loadLikes().catch(console.error);
       if (deletedIds.size > 0 && likedOrderedIds.value.some((id) => deletedIds.has(id))) {
         const filtered = likedOrderedIds.value.filter((id) => !deletedIds.has(id));
         likedOrderedIds.value = filtered;
         likedIdSet.value = new Set(filtered);
-        persistLiked();
+        void trackDb.setItem(LIKED_IDS_KEY, filtered).catch(console.error);
       }
-      return res.data ?? { deleted: 0, failed: paths.length };
+      return deletedIds;
     }
-    return { deleted: 0, failed: paths.length };
+    return new Set<string>();
   };
 
   /**
@@ -213,6 +249,7 @@ export const useLibraryStore = defineStore("library", () => {
     if (updates.length === 0) return;
     const byId = new Map(updates.map((item) => [item.id, item]));
     if (!tracks.value.some((item) => byId.has(item.id))) return;
+    ++tracksRevision;
     tracks.value = tracks.value.map((item) => byId.get(item.id) ?? item);
     cacheTracks(tracks.value);
   };
@@ -306,8 +343,6 @@ export const useLibraryStore = defineStore("library", () => {
     cancelScan,
     addScanDir,
     removeScanDir,
-    subscribeScanProgress,
-    unsubscribeScanProgress,
     deleteTracks,
     applyTrackUpdates,
     getArtistAvatar,

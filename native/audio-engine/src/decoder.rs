@@ -112,7 +112,9 @@ impl DecoderData {
         if let Some(handle) = &self.cancel_handle {
             handle.reset();
         }
-        let target = Duration::from_secs_f64(position_secs);
+        let Ok(target) = Duration::try_from_secs_f64(position_secs) else {
+            return false;
+        };
         if self.reader.seek(target, SeekMode::Accurate).is_err()
             && self.reader.seek(target, SeekMode::Coarse).is_err()
         {

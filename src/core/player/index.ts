@@ -25,7 +25,7 @@ import {
   installNextTrackPreloadWatchers,
   scheduleNextTrackPreload,
 } from "@/services/nextTrackPreloader";
-import { installPlayStats } from "./stats";
+import { disposePlayStats, installPlayStats } from "./stats";
 import { useFavorite } from "@/composables/useFavorite";
 import { handleError, isSkippableError } from "@/utils/errors";
 import { ErrorCode } from "@shared/types/errors";
@@ -52,6 +52,11 @@ type LoadSourceResult =
 
 let loadToken = 0;
 let trackToken = 0;
+let controlToken = 0;
+interface PlaybackIntent {
+  playing: boolean;
+}
+let pendingPlayback: PlaybackIntent | undefined;
 let consecutiveFailures = 0;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const SKIP_ON_ERROR_DELAY_MS = 1000;
@@ -80,7 +85,7 @@ const skipOnFailure = async (
   ) {
     const reachedMax = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
     consecutiveFailures = 0;
-    await onQueueEnded();
+    await stop();
     if (reachedMax) {
       handleError(ErrorCode.MAX_CONSECUTIVE_FAILURES);
     }
@@ -101,6 +106,7 @@ const resetForLoad = (duration: number): void => {
   seekTarget = null;
   playback.setSeeking(false);
   status.trackLoading = true;
+  status.currentSource = null;
   status.position = 0;
   status.duration = duration;
   playback.setCurrentTime(0, { force: true });
@@ -131,8 +137,8 @@ export const load = async (
   try {
     const result = await window.api.player.load(source, {
       autoPlay,
-      meta,
-      context: options.context,
+      meta: toRaw(meta),
+      context: toRaw(options.context),
     });
     if (token !== loadToken) return { ok: false };
     if (result.success && result.data) {
@@ -141,7 +147,7 @@ export const load = async (
       const media = useMediaStore();
       media.enrichTrack(mediaInfo, detail);
       const enriched = media.track;
-      if (enriched) {
+      if (enriched && enriched !== meta) {
         queue.updateQueueTracks([enriched]);
       }
       if (!isOnline) {
@@ -160,6 +166,13 @@ export const load = async (
     lyricLoader.loadForTrack(null);
     if (result.error && !options.suppressErrorToast) handleError(result.error);
     return { ok: false, error: result.error };
+  } catch (error) {
+    if (token !== loadToken) return { ok: false };
+    console.error("[player] load failed", error);
+    status.state = "idle";
+    useMediaStore().setLyric(null, null);
+    if (!options.suppressErrorToast) handleError(ErrorCode.UNKNOWN);
+    return { ok: false, error: ErrorCode.UNKNOWN };
   } finally {
     if (token === loadToken) status.trackLoading = false;
   }
@@ -198,15 +211,12 @@ const markRetryableSourceFailure = (
   return false;
 };
 
-const shouldSuppressLoadError = (resolved: ResolvedTrackSource): boolean =>
-  resolved.provider === "official" || resolved.provider === "plugin";
-
 /**
  */
 const loadTrackSourceWithFallback = async (
   track: Track,
   context: PlaybackContext | undefined,
-  autoPlay: boolean,
+  autoPlay: boolean | PlaybackIntent,
   shouldContinue: () => boolean,
   retryOnAnyFailure = false,
   initialResolved?: ResolvedTrackSource | null,
@@ -219,8 +229,9 @@ const loadTrackSourceWithFallback = async (
     firstTry = null;
     if (!shouldContinue()) return { status: "cancelled" };
     if (!resolved) return { status: "unresolved" };
-    const result = await load(resolved.source, autoPlay, track, {
-      suppressErrorToast: usingInitial || shouldSuppressLoadError(resolved),
+    const startPlaying = typeof autoPlay === "boolean" ? autoPlay : autoPlay.playing;
+    const result = await load(resolved.source, startPlaying, track, {
+      suppressErrorToast: true,
       context,
     });
     if (!shouldContinue()) return { status: "cancelled" };
@@ -241,12 +252,20 @@ const loadTrackSourceWithFallback = async (
   }
 };
 
-/**
- */
+/** 同一轮加载期间以最后一次播放或暂停操作为准。 */
+const applyPlaybackIntent = async (intent: PlaybackIntent): Promise<void> => {
+  if (intent !== pendingPlayback) return;
+  pendingPlayback = undefined;
+  if (intent.playing === useStatusStore().isPlaying) return;
+  if (intent.playing) await play();
+  else await pause();
+};
+
 const loadTrack = async (
   track: Track | null,
   context?: PlaybackContext,
   autoPlay = true,
+  direction: 1 | -1 = 1,
 ): Promise<void> => {
   if (!track) return;
   // 跳过指定关键词歌曲
@@ -263,7 +282,7 @@ const loadTrack = async (
     const tracks = queue.queue.value;
     let candidate = -1;
     for (let step = 1; step <= tracks.length; step++) {
-      const index = (status.playIndex + step + tracks.length) % tracks.length;
+      const index = (status.playIndex + direction * step + tracks.length) % tracks.length;
       if (!shouldSkipKeywordTrack(tracks[index], settings.preset.skipTrackKeywords)) {
         candidate = index;
         break;
@@ -279,10 +298,10 @@ const loadTrack = async (
     context = status.currentPlaybackContext;
     if (!track) return;
   }
-  isRestoringLastTrack = false;
-  pendingPlayAfterRestore = false;
   const myToken = ++trackToken;
   ++loadToken;
+  const intent = { playing: autoPlay };
+  pendingPlayback = intent;
   const preloaded = consumePreloadedTrack(track);
   const media = useMediaStore();
   media.setTrack(track);
@@ -296,7 +315,7 @@ const loadTrack = async (
     const loaded = await loadTrackSourceWithFallback(
       track,
       context,
-      autoPlay,
+      intent,
       () => myToken === trackToken,
       false,
       preloaded?.source,
@@ -315,6 +334,8 @@ const loadTrack = async (
         handleError(result.error);
         shouldSkip = true;
       } else if (result.ok) {
+        await applyPlaybackIntent(intent);
+        if (myToken !== trackToken) return;
         void useHistoryStore().record(track);
         if (resolved.cacheRequest) {
           cacheScheduler.schedule(track.id, resolved.cacheRequest);
@@ -325,14 +346,10 @@ const loadTrack = async (
       }
     }
   } finally {
-    if (myToken === trackToken) {
-      const status = useStatusStore();
-      if (shouldSkip || status.state !== "playing") {
-        status.trackLoading = false;
-      }
-    }
+    if (pendingPlayback === intent) pendingPlayback = undefined;
+    if (myToken === trackToken) useStatusStore().trackLoading = false;
   }
-  if (shouldSkip) await skipOnFailure(myToken, () => trackToken, autoPlay);
+  if (shouldSkip) await skipOnFailure(myToken, () => trackToken, intent.playing);
 };
 
 /**
@@ -342,32 +359,32 @@ export const reloadCurrentTrack = async (forcePlay?: boolean): Promise<boolean> 
   const track = media.track;
   if (!track || track.source === "local") return false;
   const status = useStatusStore();
-  const shouldPlay = forcePlay ?? status.isPlaying;
+  const intent = { playing: forcePlay ?? pendingPlayback?.playing ?? status.isPlaying };
   const resumePosition = Math.round(playback.getCurrentTime());
   const myToken = ++trackToken;
+  pendingPlayback = intent;
   ++loadToken;
   status.trackLoading = true;
-  const loaded = await loadTrackSourceWithFallback(
-    track,
-    media.playbackContext,
-    false,
-    () => myToken === trackToken,
-    true,
-  );
-  if (loaded.status === "cancelled") return true;
-  if (loaded.status === "unresolved") {
-    status.trackLoading = false;
-    return false;
+  try {
+    const loaded = await loadTrackSourceWithFallback(
+      track,
+      media.playbackContext,
+      false,
+      () => myToken === trackToken,
+      true,
+    );
+    if (loaded.status === "cancelled") return true;
+    if (loaded.status === "unresolved" || !loaded.result.ok) return false;
+    if (resumePosition > 0) await seek(resumePosition);
+    await applyPlaybackIntent(intent);
+    if (myToken === trackToken && loaded.resolved.cacheRequest) {
+      cacheScheduler.schedule(track.id, loaded.resolved.cacheRequest);
+    }
+    return true;
+  } finally {
+    if (pendingPlayback === intent) pendingPlayback = undefined;
+    if (myToken === trackToken) status.trackLoading = false;
   }
-  if (!loaded.result.ok) return false;
-  if (resumePosition > 0) await seek(resumePosition);
-  if (myToken !== trackToken) return true;
-  if (shouldPlay) await play();
-  if (myToken !== trackToken) return true;
-  if (loaded.resolved.cacheRequest) {
-    cacheScheduler.schedule(track.id, loaded.resolved.cacheRequest);
-  }
-  return true;
 };
 
 let sourceRecoveryCount = 0;
@@ -400,40 +417,45 @@ export const recoverFromSourceFailure = async (): Promise<void> => {
   }
 };
 
-/** 是否正在恢复启动前的歌曲。 */
-let isRestoringLastTrack = false;
-/** 恢复期间排队的播放操作。 */
-let pendingPlayAfterRestore = false;
-
 export const play = async (): Promise<void> => {
   const status = useStatusStore();
-  if (isRestoringLastTrack) {
-    pendingPlayAfterRestore = true;
+  const control = ++controlToken;
+  if (pendingPlayback) {
+    pendingPlayback.playing = true;
     return;
   }
   if ((status.state === "stopped" || status.state === "idle") && status.currentTrack) {
     const memoryPos = status.position;
-    await loadTrack(status.currentTrack, status.currentPlaybackContext);
-    if (useSettingsStore().system.player.rememberLastTrack && memoryPos > 0) {
+    const loading = loadTrack(status.currentTrack, status.currentPlaybackContext);
+    const generation = trackToken;
+    await loading;
+    if (
+      generation === trackToken &&
+      control === controlToken &&
+      status.currentSource &&
+      useSettingsStore().system.player.rememberLastTrack &&
+      memoryPos > 0
+    ) {
       await seek(memoryPos);
     }
     return;
   }
+  const generation = trackToken;
   const prev = status.state;
   status.state = "playing";
   playback.setPlaying(true);
   const result = await window.api.player.play();
-  if (!result.success) {
+  if (!result.success && generation === trackToken && control === controlToken) {
     status.state = prev;
-    playback.setPlaying(false);
+    playback.setPlaying(status.isPlaying);
     handleError(result.error ?? "UNKNOWN");
   }
 };
 
 export const togglePlay = (): void => {
   const status = useStatusStore();
-  if (isRestoringLastTrack) {
-    pendingPlayAfterRestore = !pendingPlayAfterRestore;
+  if (pendingPlayback) {
+    pendingPlayback.playing = !pendingPlayback.playing;
     return;
   }
   if (status.isPlaying) {
@@ -445,26 +467,36 @@ export const togglePlay = (): void => {
 
 export const pause = async (): Promise<void> => {
   const status = useStatusStore();
+  const control = ++controlToken;
+  if (pendingPlayback) {
+    pendingPlayback.playing = false;
+    return;
+  }
+  const generation = trackToken;
   const prev = status.state;
   status.state = "paused";
   playback.setPlaying(false);
   const result = await window.api.player.pause();
-  if (!result.success) {
+  if (!result.success && generation === trackToken && control === controlToken) {
     status.state = prev;
-    playback.setPlaying(true);
+    playback.setPlaying(status.isPlaying);
   }
 };
 
 export const stop = async (): Promise<void> => {
   const token = ++trackToken;
+  pendingPlayback = undefined;
   ++loadToken;
   ++seekToken;
   seekTarget = null;
-  isRestoringLastTrack = false;
-  pendingPlayAfterRestore = false;
   cacheScheduler.cancel();
   const status = useStatusStore();
   status.trackLoading = false;
+  const media = useMediaStore();
+  if (media.lyricLoading) {
+    lyricLoader.cancelLyricLoad();
+    media.setLyric(null, null);
+  }
   const result = await window.api.player.stop();
   if (result.success && token === trackToken) {
     status.state = "stopped";
@@ -495,7 +527,7 @@ export const isSeeking = (): boolean => seekTarget !== null;
 
 /**
  */
-export const seek = async (posMs: number): Promise<void> => {
+export const seek = async (posMs: number, resume = false): Promise<void> => {
   const status = useStatusStore();
   if (status.trackLoading) return;
   if (!Number.isFinite(posMs)) return;
@@ -503,6 +535,7 @@ export const seek = async (posMs: number): Promise<void> => {
   const previous = playback.getCurrentTime();
   const token = ++seekToken;
   const trackGeneration = trackToken;
+  const control = controlToken;
   playback.setSeeking(true);
   status.seekRevision++;
   status.position = target;
@@ -513,20 +546,28 @@ export const seek = async (posMs: number): Promise<void> => {
   try {
     const result = await window.api.player.seek(target);
     if (token !== seekToken || trackGeneration !== trackToken) return;
-    const position = result.success ? (result.data?.position ?? target) : previous;
+    const position = result.data?.position ?? (result.success ? target : previous);
     status.position = playback.setCurrentTime(position, { force: true });
-    if (!result.success) handleError(result.error ?? ErrorCode.UNKNOWN);
+    if (!result.success) {
+      if (result.error !== ErrorCode.LOAD_SUPERSEDED) {
+        handleError(result.error ?? ErrorCode.UNKNOWN);
+      }
+      return;
+    }
   } catch (error) {
     if (token !== seekToken || trackGeneration !== trackToken) return;
     status.position = playback.setCurrentTime(previous, { force: true });
     console.error("[player] seek failed", error);
     handleError(ErrorCode.UNKNOWN);
+    return;
   } finally {
     if (token === seekToken && trackGeneration === trackToken) {
       seekTarget = null;
       playback.setSeeking(false);
+      useMediaStore().updateLyricIndex(status.position + status.lyricOffsetMs);
     }
   }
+  if (resume && control === controlToken && !status.isPlaying) await play();
 };
 
 /**
@@ -539,6 +580,7 @@ export const markSeek = (posMs: number): void => {
   status.seekRevision++;
   status.position = posMs;
   playback.setCurrentTime(posMs, { force: true });
+  useMediaStore().updateLyricIndex(posMs + status.lyricOffsetMs);
   seekTarget = null;
 };
 
@@ -652,7 +694,7 @@ export const playFrom = async (
   status.heartMode = false;
   status.fmMode = false;
   const idx = Math.max(0, Math.min(startIndex, items.length - 1));
-  const isSameTrack = media.track?.id === items[idx]?.id;
+  const isSameTrack = media.track?.id === items[idx]?.id && !!status.currentSource;
   queue.setQueue(items, context);
   status.playIndex = idx;
   if (status.shuffleMode === "on") {
@@ -660,7 +702,8 @@ export const playFrom = async (
     status.playIndex = 0;
   }
   if (isSameTrack) {
-    if (!status.isPlaying) play();
+    media.setPlaybackContext(context);
+    if (!status.isPlaying) await play();
   } else {
     await loadTrack(status.currentTrack, status.currentPlaybackContext);
   }
@@ -669,16 +712,16 @@ export const playFrom = async (
 const resumeAfterTagWrite = async (
   track: Track,
   resumeMs: number,
-  wasPlaying: boolean,
+  intent: PlaybackIntent,
 ): Promise<void> => {
   if (!track.path) return;
   const myToken = ++trackToken;
   useMediaStore().setTrack(track);
   lyricLoader.beginLoad();
-  const result = await load(track.path, false, track);
+  const result = await load(track.path, false, track, { context: useMediaStore().playbackContext });
   if (myToken !== trackToken || !result.ok) return;
   if (resumeMs > 0) await seek(resumeMs);
-  if (wasPlaying) await play();
+  await applyPlaybackIntent(intent);
 };
 
 /**
@@ -691,34 +734,44 @@ export const saveTrackTags = async (edits: TagEditRequest[]): Promise<TagWriteOu
   const currentPath = current?.source === "local" ? current.path : undefined;
   const touchesCurrent = !!currentPath && edits.some((edit) => edit.path === currentPath);
 
-  let resumeMs = 0;
-  let wasPlaying = false;
-  if (touchesCurrent) {
-    resumeMs = Math.round(playback.getCurrentTime());
-    wasPlaying = status.isPlaying;
-    await window.api.player.stop();
-  }
-
-  const result = await window.api.library.writeTags(edits);
-  if (!result.success || !result.data) {
-    if (result.error) handleError(result.error);
-    if (touchesCurrent && current) await resumeAfterTagWrite(current, resumeMs, wasPlaying);
+  const resumeMs = Math.round(playback.getCurrentTime());
+  const intent = { playing: pendingPlayback?.playing ?? status.isPlaying };
+  let resumeTrack = touchesCurrent ? current : null;
+  let generation = trackToken;
+  try {
+    if (touchesCurrent) {
+      const stopping = stop();
+      generation = trackToken;
+      pendingPlayback = intent;
+      await stopping;
+    }
+    const result = await window.api.library.writeTags(edits);
+    if (!result.success || !result.data) {
+      handleError(result.error ?? ErrorCode.UNKNOWN);
+      return null;
+    }
+    const updated = result.data
+      .filter((outcome) => outcome.success && outcome.track)
+      .map((outcome) => outcome.track!);
+    if (updated.length > 0) {
+      useLibraryStore().applyTrackUpdates(updated);
+      queue.updateQueueTracks(updated);
+      if (resumeTrack) resumeTrack = updated.find((t) => t.path === currentPath) ?? resumeTrack;
+    }
+    return result.data;
+  } catch (error) {
+    console.error("[player] write tags failed", error);
+    handleError(ErrorCode.UNKNOWN);
     return null;
+  } finally {
+    if (resumeTrack && generation === trackToken) {
+      try {
+        await resumeAfterTagWrite(resumeTrack, resumeMs, intent);
+      } finally {
+        if (pendingPlayback === intent) pendingPlayback = undefined;
+      }
+    }
   }
-
-  const updated = result.data
-    .filter((outcome) => outcome.success && outcome.track)
-    .map((outcome) => outcome.track!);
-  if (updated.length > 0) {
-    useLibraryStore().applyTrackUpdates(updated);
-    queue.updateQueueTracks(updated);
-  }
-
-  if (touchesCurrent && current) {
-    const newTrack = updated.find((track) => track.path === currentPath) ?? current;
-    await resumeAfterTagWrite(newTrack, resumeMs, wasPlaying);
-  }
-  return result.data;
 };
 
 /**
@@ -797,8 +850,8 @@ export const nextTrack = async (
 export const playAtIndex = async (index: number): Promise<void> => {
   const status = useStatusStore();
   if (index < 0 || index >= queue.queueLength.value) return;
-  if (index === status.playIndex) {
-    if (!status.isPlaying && useMediaStore().track) play();
+  if (index === status.playIndex && useMediaStore().track?.id === status.currentTrack?.id) {
+    if (!status.isPlaying || pendingPlayback) await play();
     return;
   }
   status.fmMode = false;
@@ -813,17 +866,7 @@ export const prevTrack = async (): Promise<void> => {
   if (queue.queueLength.value === 0) return;
   status.playIndex = status.playIndex > 0 ? status.playIndex - 1 : queue.queueLength.value - 1;
   announceTrackTransition("skip");
-  await loadTrack(status.currentTrack, status.currentPlaybackContext);
-};
-
-const onQueueEnded = async (): Promise<void> => {
-  const status = useStatusStore();
-  status.trackLoading = false;
-  playback.setPlaying(false);
-  playback.reset();
-  await window.api.player.stop();
-  status.state = "stopped";
-  status.position = status.duration;
+  await loadTrack(status.currentTrack, status.currentPlaybackContext, true, -1);
 };
 
 const syncPlayMode = (): void => {
@@ -877,6 +920,20 @@ export const setShuffleMode = (mode: ShuffleMode): void => {
 
 /**
  */
+const playAfterRemoval = async (): Promise<void> => {
+  const status = useStatusStore();
+  if (!queue.queueLength.value) {
+    status.playIndex = -1;
+    status.duration = 0;
+    useMediaStore().clear();
+    await stop();
+    return;
+  }
+  if (status.playIndex >= queue.queueLength.value) status.playIndex = 0;
+  const autoPlay = pendingPlayback?.playing ?? status.isPlaying;
+  await loadTrack(status.currentTrack, status.currentPlaybackContext, autoPlay);
+};
+
 export const removeFromQueue = async (index: number): Promise<void> => {
   const status = useStatusStore();
   if (index < 0 || index >= queue.queueLength.value) return;
@@ -885,59 +942,35 @@ export const removeFromQueue = async (index: number): Promise<void> => {
   if (index < status.playIndex) {
     status.playIndex--;
   } else if (isCurrentPlaying) {
-    if (queue.queueLength.value === 0) {
-      status.playIndex = -1;
-      await onQueueEnded();
-      return;
-    }
-    if (status.playIndex >= queue.queueLength.value) status.playIndex = 0;
-    await loadTrack(status.currentTrack, status.currentPlaybackContext);
+    await playAfterRemoval();
   }
 };
 
-/**
- */
+/** 按原位置计算剩余索引，避免同一首歌重复入队时跳到第一次出现的位置。 */
+const purgeQueue = async (matches: (track: Track) => boolean): Promise<void> => {
+  const status = useStatusStore();
+  const current = status.currentTrack;
+  let index = status.playIndex;
+  const tracks = queue.queue.value;
+  for (let i = 0; i < status.playIndex && i < tracks.length; i++) {
+    if (matches(tracks[i])) index--;
+  }
+  queue.removeMatchingTracks(matches);
+  status.playIndex = index;
+  if (current && matches(current)) await playAfterRemoval();
+};
+
 export const purgeDeletedTracks = async (ids: readonly string[]): Promise<void> => {
-  const currentId = useMediaStore().track?.id;
-  for (const id of ids) {
-    if (id === currentId) continue;
-    const index = queue.findTrackIndex(id);
-    if (index !== -1) await removeFromQueue(index);
-  }
-  if (currentId && ids.includes(currentId)) {
-    const index = queue.findTrackIndex(currentId);
-    if (index !== -1) await removeFromQueue(index);
-  }
+  const removed = new Set(ids);
+  await purgeQueue((track) => removed.has(track.id));
 };
 
 /**
  * 移除服务器队列条目并保留当前歌曲位置。
  * @param serverId - 已删除的服务器 ID
  */
-export const removeStreamingServerTracks = async (serverId: string): Promise<void> => {
-  const status = useStatusStore();
-  const media = useMediaStore();
-  const current = media.track;
-  const previousIndex = status.playIndex;
-  const wasPlaying = status.isPlaying;
-  queue.removeServerTracks(serverId);
-  if (current?.source === "streaming" && current.serverId === serverId) {
-    const stopping = stop();
-    const generation = trackToken;
-    await stopping;
-    if (generation !== trackToken) return;
-    status.playIndex = Math.min(previousIndex, queue.queueLength.value - 1);
-    if (status.currentTrack) {
-      await loadTrack(status.currentTrack, status.currentPlaybackContext, wasPlaying);
-    } else {
-      media.clear();
-    }
-  } else if (current) {
-    status.playIndex = queue.findTrackIndex(current.id);
-  } else {
-    status.playIndex = Math.min(previousIndex, queue.queueLength.value - 1);
-  }
-};
+export const removeStreamingServerTracks = (serverId: string): Promise<void> =>
+  purgeQueue((track) => track.source === "streaming" && track.serverId === serverId);
 
 /**
  */
@@ -952,7 +985,8 @@ export const insertToQueue = (
   const existingIdx = queue.findTrackIndex(item.id);
   if (existingIdx !== -1) {
     queue.updateQueueItem(existingIdx, item, context);
-    const safeAt = Math.max(0, Math.min(raw, len - 1));
+    const target = afterIndex === undefined && existingIdx <= status.playIndex ? raw - 1 : raw;
+    const safeAt = Math.max(0, Math.min(target, len - 1));
     if (existingIdx === safeAt) return existingIdx;
     moveInQueue(existingIdx, safeAt);
     return safeAt;
@@ -1041,6 +1075,8 @@ export const playFiles = async (filePaths: string[]): Promise<void> => {
 /**
  */
 export const moveInQueue = (fromIndex: number, toIndex: number): void => {
+  const length = queue.queueLength.value;
+  if (fromIndex < 0 || fromIndex >= length || toIndex < 0 || toIndex >= length) return;
   const status = useStatusStore();
   queue.moveInQueue(fromIndex, toIndex);
   if (status.playIndex === fromIndex) {
@@ -1063,7 +1099,7 @@ export const initPlayer = async (): Promise<void> => {
   await settings.syncSystem();
   await useStreamingStore().init();
   void usePluginsStore().load();
-  await queue.restoreQueue();
+  if (trackToken === 0 && !queue.queueLength.value) await queue.restoreQueue();
   const status = useStatusStore();
   if ((status.repeatMode as string) === "off") status.repeatMode = "list";
   await window.api.player.setVolume(status.volume);
@@ -1097,23 +1133,33 @@ export const initPlayer = async (): Promise<void> => {
   if (settings.player.rememberDeviceVolume) {
     await applySavedVolumeForActiveDevice();
   }
-  if (unsubscribe) unsubscribe();
-  unsubscribe = window.api.player.onEvent(handleEvent);
+  unsubscribe?.();
+  const stopEvents = window.api.player.onEvent(handleEvent);
   installPlayStats();
   const media = useMediaStore();
   const fav = useFavorite();
-  watch(
+  const stopLike = watch(
     () => fav.isLiked(media.track),
     (liked) => window.api.player.syncLikeState(liked),
     { immediate: true },
   );
-  window.api.nowPlaying.onLyricOffsetChange(({ offsetMs }) => {
+  let offsetUpdated = false;
+  const stopOffset = window.api.nowPlaying.onLyricOffsetChange(({ trackId, offsetMs }) => {
+    if (trackId !== (media.track?.id ?? null)) return;
+    offsetUpdated = true;
     status.lyricOffsetMs = offsetMs;
     media.updateLyricIndex(playback.getCurrentTime() + offsetMs);
   });
+  unsubscribe = () => {
+    stopEvents();
+    stopLike();
+    stopOffset();
+  };
   try {
     const snap = await window.api.nowPlaying.requestSnapshot();
-    status.lyricOffsetMs = snap.lyricOffsetMs;
+    if (!offsetUpdated && snap.track?.id === media.track?.id) {
+      status.lyricOffsetMs = snap.lyricOffsetMs;
+    }
   } catch (error) {
     console.error("[player] requestSnapshot failed", error);
   }
@@ -1123,6 +1169,7 @@ export const initPlayer = async (): Promise<void> => {
 };
 
 export const restoreLastTrack = async (): Promise<void> => {
+  if (trackToken !== 0) return;
   const status = useStatusStore();
   const settings = useSettingsStore();
   const media = useMediaStore();
@@ -1131,10 +1178,11 @@ export const restoreLastTrack = async (): Promise<void> => {
     status.state = "idle";
     return;
   }
-  isRestoringLastTrack = true;
   const myToken = ++trackToken;
   ++loadToken;
-  pendingPlayAfterRestore = false;
+  const intent = { playing: settings.system.player.autoPlay };
+  pendingPlayback = intent;
+  status.trackLoading = true;
   const lastPosition = status.position;
   media.setTrack(lastTrack);
   media.setPlaybackContext(status.currentPlaybackContext);
@@ -1143,7 +1191,7 @@ export const restoreLastTrack = async (): Promise<void> => {
     const loaded = await loadTrackSourceWithFallback(
       lastTrack,
       status.currentPlaybackContext,
-      settings.system.player.autoPlay,
+      false,
       () => myToken === trackToken,
     );
     if (myToken !== trackToken) return;
@@ -1155,11 +1203,7 @@ export const restoreLastTrack = async (): Promise<void> => {
       if (loaded.resolved.cacheRequest) {
         cacheScheduler.schedule(lastTrack.id, loaded.resolved.cacheRequest);
       }
-      if (pendingPlayAfterRestore) {
-        pendingPlayAfterRestore = false;
-        isRestoringLastTrack = false;
-        await play();
-      }
+      await applyPlaybackIntent(intent);
     } else {
       status.state = "idle";
       // 恢复失败仍保留位置，以便重试时继续播放。
@@ -1169,14 +1213,14 @@ export const restoreLastTrack = async (): Promise<void> => {
       }
     }
   } finally {
-    if (myToken === trackToken) {
-      isRestoringLastTrack = false;
-      pendingPlayAfterRestore = false;
-    }
+    if (pendingPlayback === intent) pendingPlayback = undefined;
+    if (myToken === trackToken) status.trackLoading = false;
   }
 };
 
 export const disposePlayer = (): void => {
+  initialized = false;
+  disposePlayStats();
   abLoop.disposeAbLoopSync();
   disposeNextTrackPreload();
   if (unsubscribe) {

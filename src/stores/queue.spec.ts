@@ -22,6 +22,7 @@ import {
   queue,
   queueEntries,
   removeFromQueue,
+  removeMatchingTracks,
   restoreQueue,
   setQueue,
   shuffleQueue,
@@ -169,6 +170,23 @@ describe("queue", () => {
 
     expect(queue.value.map(({ id }) => id)).toEqual(["a", "b"]);
     expect(originalQueue.value?.map((item) => item.track.id)).toEqual(["b", "a"]);
+  });
+
+  it("恢复期间替换队列不会被旧快照覆盖", async () => {
+    storage.getItem.mockResolvedValueOnce([track("old")]).mockResolvedValueOnce(null);
+    const restoring = restoreQueue();
+    setQueue([track("new")]);
+    await restoring;
+    expect(getTrack(0)?.id).toBe("new");
+  });
+
+  it("批量删除重复曲目只写入一次队列和随机播放备份", () => {
+    queueEntries.value = [entry("a"), entry("b"), entry("a")];
+    originalQueue.value = [entry("a"), entry("a"), entry("b")];
+    removeMatchingTracks((item) => item.id === "a");
+    expect(queue.value).toEqual([track("b")]);
+    expect(originalQueue.value).toEqual([entry("b")]);
+    expect(storage.setItem).toHaveBeenCalledTimes(2);
   });
 
   it("恢复时将旧 Track 队列包装为队列项", async () => {

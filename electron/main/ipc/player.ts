@@ -8,6 +8,7 @@ import { toCacheUrl } from "@main/utils/protocol";
 import { toMs } from "@main/utils/time";
 import * as mediaService from "@main/services/media";
 import * as nowPlaying from "@main/services/nowPlaying";
+import { isSeekPending, seekPlayback } from "@main/services/playerControl";
 import { fetchBytes } from "@main/utils/fetchBytes";
 import { getPlayer, resetPlayer, shutdownPlayer, onPlayerCreated } from "@main/services/engine";
 import {
@@ -53,7 +54,6 @@ import {
   isCurrentPlaybackLoad,
   toDisplayPositionMs,
   toDisplayDurationMs,
-  toEnginePositionMs,
 } from "@main/services/playbackTimeline";
 
 const fail = (code: ErrorCode, error?: unknown) => {
@@ -115,12 +115,13 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
           mediaService.setPlayState({ status: "Paused" });
           setTaskbarProgress(-1);
         }
-        nowPlaying.onPlayStateChange(state);
+        const position = toDisplayPositionMs(toMs(inst.getPosition()));
+        nowPlaying.onPlayStateChange(state, position);
         const statusEvent = {
           type: "status",
           data: {
             state,
-            position: toDisplayPositionMs(toMs(inst.getPosition())),
+            position,
             duration: toDisplayDurationMs(toMs(inst.getDuration())),
             volume: inst.getVolume(),
             speed: inst.getSpeed(),
@@ -146,20 +147,17 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         break;
       }
       case "position": {
+        if (isSeekPending()) break;
         const posMs = toDisplayPositionMs(toMs(event.position ?? 0));
         const durMs = toDisplayDurationMs(toMs(event.duration ?? 0));
         const generation = getPlaybackGeneration();
-        if (inst.getStatus().state === "playing") {
+        const playing = inst.getStatus().state === "playing";
+        if (playing) {
           if (abLoopRange && posMs >= abLoopRange.pointB) {
             if (!boundaryPending) {
               boundaryPending = true;
               const targetMs = abLoopRange.pointA;
-              void inst
-                .seek(toEnginePositionMs(targetMs) / 1000)
-                .then(() => {
-                  if (!isCurrentPlaybackLoad(generation)) return;
-                  sendToMain("player:event", { type: "seek", data: { position: targetMs } });
-                })
+              void seekPlayback(targetMs, true)
                 .catch((error) => {
                   if (!isCurrentPlaybackLoad(generation)) return;
                   abLoopRange = null;
@@ -172,6 +170,7 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
             }
             break;
           }
+          if (posMs < durMs) cueEndedGeneration = null;
           if (getCueRange() && posMs >= durMs && cueEndedGeneration !== generation) {
             cueEndedGeneration = generation;
             inst.pauseImmediately();
@@ -187,8 +186,10 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         if (getMainWindow()?.isVisible()) sendToMain("player:event", positionEvent);
         wsBroadcast(positionEvent);
         mediaService.setTimeline({ currentMs: posMs, totalMs: durMs });
-        nowPlaying.onPosition(posMs, true);
-        if (store.get("system.taskbarProgress") && durMs > 0) setTaskbarProgress(posMs / durMs);
+        nowPlaying.onPosition(posMs, playing);
+        if (store.get("system.taskbarProgress") && durMs > 0) {
+          setTaskbarProgress(posMs / durMs, !playing);
+        }
         break;
       }
       case "fftData": {
@@ -389,20 +390,14 @@ export const registerPlayerIpc = (): void => {
 
   ipcMain.handle("player:seek", async (_event, positionMs: number) => {
     try {
-      const generation = getPlaybackGeneration();
-      const enginePositionMs = toEnginePositionMs(positionMs);
-      const positionSecs = enginePositionMs / 1000;
-      await getPlayer().seek(positionSecs);
-      if (!isCurrentPlaybackLoad(generation)) return fail(ErrorCode.LOAD_SUPERSEDED);
+      const position = await seekPlayback(positionMs, false);
+      if (position === null) return fail(ErrorCode.LOAD_SUPERSEDED);
       cueEndedGeneration = null;
-      mediaService.setTimeline({
-        currentMs: toDisplayPositionMs(enginePositionMs),
-        totalMs: toDisplayDurationMs(toMs(getPlayer().getDuration())),
-        seeked: true,
-      });
-      return { success: true, data: { position: toDisplayPositionMs(enginePositionMs) } };
+      return { success: true, data: { position } };
     } catch (error) {
-      return fail(ErrorCode.UNKNOWN, error);
+      if (isNativeCancelledError(error)) return fail(ErrorCode.LOAD_SUPERSEDED);
+      const position = toDisplayPositionMs(toMs(getPlayer().getPosition()));
+      return { ...fail(ErrorCode.UNKNOWN, error), data: { position } };
     }
   });
 
@@ -531,7 +526,7 @@ export const registerPlayerIpc = (): void => {
     try {
       getPlayer().setSpeed(speed);
       mediaService.setRate(speed);
-      nowPlaying.onSpeedChange(speed);
+      nowPlaying.onSpeedChange(speed, toDisplayPositionMs(toMs(getPlayer().getPosition())));
       return { success: true };
     } catch (error) {
       return fail(ErrorCode.UNKNOWN, error);
@@ -691,20 +686,9 @@ export const registerPlayerIpc = (): void => {
           break;
         case "Seek":
           if (event.positionMs != null) {
-            const generation = getPlaybackGeneration();
-            const engineMs = toEnginePositionMs(event.positionMs);
-            const targetMs = toDisplayPositionMs(engineMs);
-            void inst
-              .seek(engineMs / 1000)
-              .then(() => {
-                if (!isCurrentPlaybackLoad(generation)) return;
-                cueEndedGeneration = null;
-                sendToMain("player:event", { type: "seek", data: { position: targetMs } });
-                mediaService.setTimeline({
-                  currentMs: targetMs,
-                  totalMs: toDisplayDurationMs(toMs(inst.getDuration())),
-                  seeked: true,
-                });
+            void seekPlayback(event.positionMs, true)
+              .then((position) => {
+                if (position !== null) cueEndedGeneration = null;
               })
               .catch((error) => playerLog.warn("系统媒体跳转失败", error));
           }
@@ -736,7 +720,7 @@ export const registerPlayerIpc = (): void => {
             if (0.5 <= event.rate && event.rate <= 2.0) {
               inst.setSpeed(event.rate);
               mediaService.setRate(event.rate);
-              nowPlaying.onSpeedChange(event.rate);
+              nowPlaying.onSpeedChange(event.rate, toDisplayPositionMs(toMs(inst.getPosition())));
               sendToMain("player:event", {
                 type: "status",
                 data: {

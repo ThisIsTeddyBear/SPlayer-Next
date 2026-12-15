@@ -2,7 +2,10 @@
 import type { LyricLine } from "@shared/types/lyrics";
 import type { DesktopLyricAlign } from "@shared/types/settings";
 import { getWordSweepProgress } from "@shared/utils/lyricSync";
-import { getNowPlayingCurrentMs } from "@windows/shared/composables/useNowPlayingSync";
+import {
+  getNowPlayingCurrentMs,
+  useNowPlayingFrame,
+} from "@windows/shared/composables/useNowPlayingSync";
 import { computeHorizontalScrollOffset, measureHorizontalScrollRange } from "../utils";
 import { getLineText, getWordText } from "@shared/utils/lyrics";
 
@@ -102,7 +105,6 @@ const setWordRef = (el: Element | { $el?: Element } | null, index: number): void
 };
 
 let resizeObs: ResizeObserver | null = null;
-let rafId = 0;
 let lastTransform = "";
 let lastWordProgress: string[] = [];
 let scrollActivatedAtMs = props.line.startTime;
@@ -132,10 +134,7 @@ const activateScroll = (): void => {
 };
 
 const renderFrame = (): void => {
-  if (!needsRaf()) {
-    rafId = 0;
-    return;
-  }
+  if (!needsRaf()) return;
   const currentMs = getNowPlayingCurrentMs();
 
   if (props.scrollEnabled && contentRef.value && overflowPx.value > 0) {
@@ -157,21 +156,6 @@ const renderFrame = (): void => {
       }
     }
   }
-
-  rafId = requestAnimationFrame(renderFrame);
-};
-
-const startRenderLoop = (): void => {
-  if (rafId === 0 && needsRaf()) {
-    rafId = requestAnimationFrame(renderFrame);
-  }
-};
-
-const stopRenderLoop = (): void => {
-  if (rafId !== 0) {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
 };
 
 watch(
@@ -183,12 +167,8 @@ watch(
   () => [props.wordByWord, overflowPx.value, scrollStartPx.value],
   () => {
     resetRenderCache();
-    if (needsRaf()) {
-      startRenderLoop();
-    } else {
-      stopRenderLoop();
-      resetScrollPosition();
-    }
+    if (needsRaf()) renderFrame();
+    else resetScrollPosition();
   },
 );
 
@@ -201,8 +181,6 @@ watch(
       resetRenderCache();
       resetScrollPosition();
     }
-    if (needsRaf()) startRenderLoop();
-    else stopRenderLoop();
   },
 );
 
@@ -216,7 +194,7 @@ watch(
     nextTick(() => {
       measure();
       resetScrollPosition();
-      startRenderLoop();
+      renderFrame();
     });
   },
 );
@@ -238,11 +216,11 @@ onMounted(() => {
     containerRef.value.addEventListener("transitionend", onTransitionEnd);
   }
   if (contentRef.value) resizeObs.observe(contentRef.value);
-  startRenderLoop();
 });
 
+useNowPlayingFrame(renderFrame);
+
 onBeforeUnmount(() => {
-  stopRenderLoop();
   resizeObs?.disconnect();
   resizeObs = null;
   containerRef.value?.removeEventListener("transitionend", onTransitionEnd);

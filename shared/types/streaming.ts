@@ -58,6 +58,11 @@ export interface StreamingLibrarySnapshot {
   playlists: Playlist[];
 }
 
+export interface StreamingLibraryUpdate {
+  serverId: string;
+  syncing: boolean;
+}
+
 export interface StreamingApi {
   /**
    */
@@ -94,7 +99,7 @@ export interface StreamingApi {
   sync: (serverId: string, force?: boolean) => Promise<boolean>;
   /**
    */
-  onLibraryUpdated: (callback: (serverId: string) => void) => () => void;
+  onLibraryUpdated: (callback: (update: StreamingLibraryUpdate) => void) => () => void;
   /**
    */
   search: (serverId: string, query: string) => Promise<StreamingSearchResult>;
