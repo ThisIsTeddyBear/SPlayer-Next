@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
 import { hasLyricWordTiming } from "@shared/utils/lyricSync";
-import { getLineRomaji, getLineText } from "@shared/utils/lyrics";
+import { getLineRomaji, getLineText, joinSplitLyricGraphemes } from "@shared/utils/lyrics";
 import {
   LyricPlayer as CoreLyricPlayer,
   type LyricLineMouseEvent,
@@ -110,7 +110,7 @@ const processedLyrics = computed(() => {
       return newLine;
     }
     if (line.words) {
-      newLine.words = line.words.map((word) => {
+      newLine.words = joinSplitLyricGraphemes(line.words).map((word) => {
         const newWord = { ...word };
         if (word.endsWithSpace && !word.word.endsWith(" ")) {
           newWord.word = word.word + " ";

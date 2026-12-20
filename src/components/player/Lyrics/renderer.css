@@ -170,6 +170,7 @@
 
   & > span {
     display: inline-block;
+    mask-clip: no-clip;
     white-space: pre-wrap;
     vertical-align: middle;
     padding-top: 0.25em;

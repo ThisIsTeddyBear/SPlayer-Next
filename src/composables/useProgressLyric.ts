@@ -2,7 +2,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { findLyricIndex } from "@shared/utils/lyric";
 import { formatTime } from "@/utils/time";
-import { getLineText } from "@shared/utils/lyrics";
+import { getLineText, splitGraphemes } from "@shared/utils/lyrics";
 
 /**
  * 进度条歌词相关功能
@@ -31,7 +31,10 @@ export const useProgressLyric = () => {
     if (!text) return null;
 
     // 截断过长的歌词
-    return text.length > 30 ? text.slice(0, 30) + "..." : text;
+    const limit = 30;
+    if (text.length <= limit) return text;
+    const graphemes = splitGraphemes(text);
+    return graphemes.length > limit ? graphemes.slice(0, limit).join("") + "..." : text;
   };
 
   /**
