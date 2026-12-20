@@ -62,56 +62,6 @@ export const splitGraphemes = (text: string): string[] => {
 };
 
 /**
- * 合并切在字形簇内部的计时片段，避免独立渲染时附标或合字脱离正文。
- * @param words - 歌词计时片段
- * @returns 保留完整字形簇的片段
- */
-export const joinSplitLyricGraphemes = (words: LyricWord[]): LyricWord[] => {
-  if (!hasSegmenter || words.length < 2 || !words.some(({ word }) => /\p{M}/u.test(word))) {
-    return words;
-  }
-
-  const texts = words.map(getWordText);
-  graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  const segments = graphemeSegmenter.segment(texts.join(""));
-  let joined: LyricWord[] | undefined;
-  let offset = texts[0].length;
-  let previousTextIndex = 0;
-
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i];
-    const text = texts[i];
-    const segment = segments.containing(offset);
-    if (word.word && segment && segment.index < offset && !/\s$/.test(texts[previousTextIndex])) {
-      joined ??= words.slice(0, i);
-      const count = i - previousTextIndex;
-      const index = joined.length - count;
-      const previous = joined[index];
-      joined.splice(index, count, {
-        ...previous,
-        word: previous.word + word.word,
-        startTime: Math.min(previous.startTime, word.startTime),
-        endTime: Math.max(previous.endTime, word.endTime),
-        endsWithSpace: word.endsWithSpace,
-        obscene: previous.obscene || word.obscene,
-        ...(previous.romanWord || word.romanWord
-          ? { romanWord: (previous.romanWord ?? "") + (word.romanWord ?? "") }
-          : {}),
-        ...(previous.ruby || word.ruby
-          ? { ruby: [...(previous.ruby ?? []), ...(word.ruby ?? [])] }
-          : {}),
-      });
-    } else {
-      joined?.push(word);
-    }
-    if (text) previousTextIndex = i;
-    offset += text.length;
-  }
-
-  return joined ?? words;
-};
-
-/**
  * 简化并标准化 Google Translate 罗马音结果。
  * 移除学术变音附加符号、规范化标点与空白，并将印度语系转写中的 ISO 拼写转换为易读的拉丁拼写。
  * @param reading - Google Translate 原始转写结果

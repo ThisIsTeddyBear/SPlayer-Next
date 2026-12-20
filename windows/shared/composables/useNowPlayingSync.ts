@@ -3,7 +3,6 @@ import type { LyricLine } from "@shared/types/lyrics";
 import type { NowPlayingSnapshot } from "@shared/types/nowPlaying";
 import type { Track } from "@shared/types/player";
 import { clampLastLineEnd } from "@shared/utils/lyricSync";
-import { joinSplitLyricGraphemes } from "@shared/utils/lyrics";
 
 /** 同步偏差阈值 */
 const SYNC_DRIFT_THRESHOLD = 300;
@@ -109,12 +108,7 @@ export const useNowPlayingSync = (options: NowPlayingSyncOptions): NowPlayingSyn
     offsetVersion = offsetSeq,
   ): void => {
     track.value = snap.track;
-    const mainLines = snap.lyric
-      .filter((line) => !line.isBG)
-      .map((line) => {
-        const words = joinSplitLyricGraphemes(line.words);
-        return words === line.words ? line : { ...line, words };
-      });
+    const mainLines = snap.lyric.filter((line) => !line.isBG);
     lyric.value = clampLastLineEnd(mainLines, snap.track?.duration);
     if (offsetVersion === offsetSeq) lyricOffsetMs = snap.lyricOffsetMs;
     if (positionVersion === positionSeq) {

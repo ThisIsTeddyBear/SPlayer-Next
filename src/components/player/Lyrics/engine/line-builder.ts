@@ -115,10 +115,7 @@ export const buildLineElements = (
       }
     }
     if (!wordTimed) {
-      mainDiv.style.setProperty(
-        "mask-image",
-        "linear-gradient(rgba(0,0,0,var(--ba)),rgba(0,0,0,var(--ba)))",
-      );
+      mainDiv.style.opacity = "var(--ba)";
       wordMeasurements[i] = [];
       lineAnimTargets[i] = [];
     }

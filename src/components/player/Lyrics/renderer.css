@@ -170,13 +170,10 @@
 
   & > span {
     display: inline-block;
-    mask-clip: no-clip;
     white-space: pre-wrap;
     vertical-align: middle;
-    padding-top: 0.25em;
-    padding-bottom: 0.25em;
-    margin-top: -0.25em;
-    margin-bottom: -0.25em;
+    padding: 0.25em;
+    margin: -0.25em;
   }
 
   ruby {

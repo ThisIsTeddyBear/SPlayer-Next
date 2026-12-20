@@ -2,9 +2,8 @@
  * 复杂文字（印地语/旁遮普语等）字形簇拆分与长音节强调测试
  */
 import { describe, expect, it } from "vitest";
-import { joinSplitLyricGraphemes, splitGraphemes } from "@shared/utils/lyrics";
+import { splitGraphemes } from "@shared/utils/lyrics";
 import { shouldChunkEmphasize, shouldEmphasize } from "./emphasize";
-import { buildWordSpans } from "./word-builder";
 import type { LyricWord } from "@shared/types/lyrics";
 
 describe("splitGraphemes", () => {
@@ -38,41 +37,6 @@ describe("splitGraphemes", () => {
 
   it("正确处理 Emoji 零宽连字序列（ZWJ）", () => {
     expect(splitGraphemes("👨‍👩‍👧‍👦")).toEqual(["👨‍👩‍👧‍👦"]);
-  });
-});
-
-describe("计时歌词字形簇", () => {
-  it.each([
-    ["जान", "ा", "ँ"],
-    ["त", "", "ू"],
-    ["फ", "़", "ि"],
-    ["श्", "क़"],
-  ])("将 %s 的字形碎片留在同一渲染节点内", (...fragments) => {
-    const words = fragments.map((word, i) => ({ word, startTime: i, endTime: i + 1 }));
-    const main = document.createElement("div");
-    const { measurements } = buildWordSpans(words, main, {
-      enableEmphasizeEffect: false,
-      emphasizeMinDuration: 1000,
-      showRuby: false,
-    });
-    expect(measurements.map(({ element }) => element.textContent)).toEqual([fragments.join("")]);
-    expect(measurements[0].word).toMatchObject({ startTime: 0, endTime: words.length });
-  });
-
-  it("保留显式空格和完整字形簇各自的计时", () => {
-    const words = [
-      { word: "त", startTime: 0, endTime: 100 },
-      { word: "ू", startTime: 100, endTime: 200, endsWithSpace: true },
-      { word: "जा", startTime: 200, endTime: 300 },
-      { word: "नाँ", startTime: 300, endTime: 400 },
-    ];
-    const joined = joinSplitLyricGraphemes(words);
-    expect(joined).toEqual([
-      { word: "तू", startTime: 0, endTime: 200, endsWithSpace: true },
-      words[2],
-      words[3],
-    ]);
-    expect(words[0].word).toBe("त");
   });
 });
 

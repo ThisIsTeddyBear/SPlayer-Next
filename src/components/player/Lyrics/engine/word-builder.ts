@@ -3,7 +3,7 @@
  */
 
 import type { LyricLine, LyricSpan, LyricWord } from "@shared/types/lyrics";
-import { joinSplitLyricGraphemes, splitGraphemes } from "@shared/utils/lyrics";
+import { splitGraphemes } from "@shared/utils/lyrics";
 import { chunkAndSplitLyricWords, needsSpaceBetween } from "../utils/split-words";
 import { shouldChunkEmphasize } from "./emphasize";
 
@@ -57,7 +57,7 @@ export const buildWordSpans = (
   options: WordBuildOptions,
 ): BuildResult => {
   const { enableEmphasizeEffect: enableEmphasize, emphasizeMinDuration, showRuby } = options;
-  const chunks = chunkAndSplitLyricWords(joinSplitLyricGraphemes(words));
+  const chunks = chunkAndSplitLyricWords(words);
   const measurements: WordMeasurement[] = [];
   const animTargets: WordAnimTarget[] = [];
 
@@ -302,12 +302,11 @@ export const measureAndApplyWordMasks = (
     for (let j = 0; j < lineMeasurements.length; j++) {
       const m = lineMeasurements[j];
       const el = m.element;
-      const padding = el.classList.contains("lp-emp-wrapper")
-        ? Number.parseFloat(getComputedStyle(el).paddingLeft) || 0
-        : 0;
+      const padding = Number.parseFloat(getComputedStyle(el).paddingLeft);
       paddings[i][j] = padding;
-      m.width = (el.clientWidth || 1) - padding * 2;
-      m.fadeWidth = ((el.clientHeight || 16) - padding * 2) * fadeRatio;
+      const emphasisPadding = el.classList.contains("lp-emp-wrapper") ? padding : 0;
+      m.width = Math.max(1, el.clientWidth - padding * 2);
+      m.fadeWidth = ((el.clientHeight || 16) - emphasisPadding * 2) * fadeRatio;
     }
   }
 
@@ -321,12 +320,11 @@ export const measureAndApplyWordMasks = (
       const padding = paddings[i][j];
       const elementWidth = measurement.width;
       const gradientWidth = measurement.fadeWidth;
-      // 遮罩两端留出附标和字形外伸的空间，渐变仍按正文宽度推进。
-      const maskBleed = "1lh";
-      const gradientStart = `calc(${elementWidth}px + ${maskBleed})`;
-      const gradientEnd = `calc(${elementWidth + gradientWidth}px + ${maskBleed})`;
-      const maskImage = `linear-gradient(to right,rgba(0,0,0,var(--ba)) ${gradientStart},rgba(0,0,0,var(--da)) ${gradientEnd})`;
-      const maskSize = `calc(${2 * elementWidth + gradientWidth}px + 2 * ${maskBleed}) 100%`;
+      // 遮罩覆盖整个内边距，渐变只经过正文宽度。
+      const gradientStart = elementWidth + padding;
+      const gradientEnd = gradientStart + gradientWidth;
+      const maskImage = `linear-gradient(to right,rgba(0,0,0,var(--ba)) ${gradientStart}px,rgba(0,0,0,var(--da)) ${gradientEnd}px)`;
+      const maskSize = `${2 * elementWidth + gradientWidth + 2 * padding}px 100%`;
       const wordData = measurement.word;
       const totalMaskWidth = elementWidth + gradientWidth;
       const wordDuration = Math.abs(wordData.endTime - wordData.startTime) || 1;
@@ -337,12 +335,11 @@ export const measureAndApplyWordMasks = (
         Math.max(lineStart, wordData.startTime - preRoll),
       );
       const adjustedDuration = Math.max(1, wordData.endTime - adjustedStart);
-      const startPos = `calc(${padding - totalMaskWidth}px - ${maskBleed})`;
-      const endPos = `calc(${padding}px - ${maskBleed})`;
+      const startPos = -totalMaskWidth;
       const speed = totalMaskWidth / adjustedDuration;
       const maskPosition = Number.isFinite(speed)
-        ? `clamp(${startPos},calc(${startPos} + (var(--t,${lineStart}) - ${adjustedStart}) * ${speed}px),${endPos}) 0px`
-        : `${startPos} 0px`;
+        ? `clamp(${startPos}px,calc(${startPos}px + (var(--t,${lineStart}) - ${adjustedStart}) * ${speed}px),0px) 0px`
+        : `${startPos}px 0px`;
       const style = measurement.element.style;
       style.setProperty("-webkit-mask-image", maskImage);
       style.setProperty("-webkit-mask-size", maskSize);
