@@ -8,6 +8,7 @@ import {
 import type { ThemePalette } from "@/types/theme";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
+import { blurArtwork } from "./artworkBackground";
 
 /** 默认主色 */
 export const DEFAULT_PRIMARY = "#fe7971";
@@ -26,7 +27,7 @@ const SINGER_LANE_COUNT = 6;
 interface CoverColorExtraction {
   primary: string | null;
   singerColors: string[];
-  ambientColors: string[];
+  background: string | null;
 }
 
 /** 将 ARGB 整数转为 HEX 字符串 */
@@ -109,39 +110,6 @@ const pickSingerCoverColors = (colors: Map<number, number>, primary: number): st
   return selected.map(toCoverBaseColor);
 };
 
-/**
- * 从真实封面中保留最多三种衬色，低彩度封面只保留明度差异。
- * @param colors - 封面量化颜色及其权重
- * @param primary - 封面代表色，低彩度封面传 null
- * @returns 按代表色或明度占比排序的有限色组
- */
-const pickAmbientCoverColors = (colors: Map<number, number>, primary: number | null): string[] => {
-  const total = [...colors.values()].reduce((sum, count) => sum + count, 0);
-  const selected: Hct[] = primary === null ? [] : [Hct.fromInt(primary)];
-  const candidates = [...colors.entries()].sort(([, a], [, b]) => b - a);
-  for (const [candidate, count] of candidates) {
-    if (selected.length === 3) break;
-    if (selected.length > 0 && count / total < 0.03) break;
-    const color = Hct.fromInt(candidate);
-    if (primary !== null && (color.tone < 10 || color.tone > 94)) continue;
-    if (
-      selected.every((previous) => {
-        const toneDistance = Math.abs(previous.tone - color.tone);
-        if (primary === null || Math.min(previous.chroma, color.chroma) < MIN_COVER_CHROMA) {
-          return toneDistance >= 20;
-        }
-        const hueDistance = Math.abs(((previous.hue - color.hue + 540) % 360) - 180);
-        return hueDistance >= 24 || toneDistance >= 20;
-      })
-    ) {
-      selected.push(color);
-    }
-  }
-  return selected.map((color) =>
-    argbToHex(primary === null ? Hct.from(0, 0, color.tone).toInt() : color.toInt()),
-  );
-};
-
 /** 把真实代表色约束到适合作为背景基色的范围 */
 const toCoverBaseColor = (argb: number): string => {
   const hct = Hct.fromInt(argb);
@@ -186,7 +154,7 @@ export const generatePalette = (hex: string, isDark: boolean): ThemePalette => {
 };
 
 /**
- * 生成全局歌曲色板，保留中性正文并分别控制强调色与表面色度。
+ * 生成全局歌曲强调色，保留中性正文和表面。
  * @param hex - 当前封面的代表色
  * @param isDark - 是否使用暗色模式
  * @returns 按明暗模式约束过亮度的歌曲色板
@@ -197,7 +165,6 @@ export const generateSongPalette = (hex: string, isDark: boolean): ThemePalette 
   const toneColor = (tone: number, chroma: number): string =>
     hexToRgb(argbToHex(Hct.from(cover.hue, chroma, tone).toInt()));
   const accentChroma = Math.min(64, Math.max(40, cover.chroma));
-  const surfaceChroma = Math.min(24, cover.chroma * 0.4);
 
   return {
     ...base,
@@ -207,13 +174,7 @@ export const generateSongPalette = (hex: string, isDark: boolean): ThemePalette 
     onPrimaryContainer: toneColor(isDark ? 92 : 18, 18),
     secondary: toneColor(isDark ? 74 : 40, 24),
     secondaryContainer: toneColor(isDark ? 22 : 92, 18),
-    surface: toneColor(isDark ? 8 : 97, surfaceChroma),
-    surfaceAlt: toneColor(isDark ? 16 : 94, surfaceChroma),
-    surfacePanel: toneColor(isDark ? 12 : 96, surfaceChroma),
-    surfaceBright: toneColor(isDark ? 22 : 98, surfaceChroma),
     onSurfaceVariant: isDark ? "184 184 193" : "91 91 101",
-    outline: toneColor(isDark ? 42 : 64, 12),
-    outlineVariant: toneColor(isDark ? 28 : 82, 12),
   };
 };
 
@@ -254,21 +215,6 @@ export const SOLID_PALETTE_DARK: ThemePalette = {
 };
 
 /**
- * 从 HTMLImageElement 提取主色并应用
- * 缩放到 64×64 降低计算量，复用封面量化结果。
- * @param img - 封面图片元素，无封面传 null
- */
-export const extractColorFromImage = (img: HTMLImageElement | null): void => {
-  ++coverColorToken;
-  const theme = useThemeStore();
-  if (!img || (!theme.songThemeEnabled && !useSettingsStore().player.followCoverColor)) {
-    applyCoverColors(null);
-    return;
-  }
-  applyCoverColors(extractColorFromImageElement(img));
-};
-
-/**
  * 共用一次取色结果，播放器前景仍遵循原有独立开关。
  * @param colors - 当前封面颜色；空值清除上首歌曲的衬色
  */
@@ -277,11 +223,8 @@ const applyCoverColors = (colors: CoverColorExtraction | null): void => {
   const followCover = useSettingsStore().player.followCoverColor;
   theme.coverColor = followCover ? (colors?.primary ?? null) : null;
   theme.coverSingerColors = followCover ? (colors?.singerColors ?? []) : [];
-  theme.songPalette = colors?.ambientColors.length
-    ? {
-        accent: colors.primary ? colors.ambientColors[0] : null,
-        colors: colors.ambientColors,
-      }
+  theme.songArtwork = colors?.background
+    ? { accent: colors.primary, background: colors.background }
     : null;
 };
 
@@ -308,7 +251,7 @@ export const extractColorFromUrl = (url: string | null | undefined): void => {
   img.crossOrigin = "anonymous";
   img.onload = () => {
     if (token !== coverColorToken) return;
-    applyCoverColors(extractColorFromImageElement(img));
+    applyCoverColors(extractColorFromImageElement(img, theme.songThemeEnabled));
   };
   img.onerror = () => {
     if (token !== coverColorToken) return;
@@ -334,8 +277,11 @@ const loadColorFromRemote = async (url: string, token: number): Promise<void> =>
         URL.revokeObjectURL(blobUrl);
         return;
       }
-      applyCoverColors(extractColorFromImageElement(img));
-      URL.revokeObjectURL(blobUrl);
+      try {
+        applyCoverColors(extractColorFromImageElement(img, useThemeStore().songThemeEnabled));
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
     };
     img.onerror = () => {
       if (token !== coverColorToken) {
@@ -367,10 +313,15 @@ export const extractColorFromImageUrl = (url: string): Promise<string | null> =>
 };
 
 /**
- * 从 HTMLImageElement 提取主色、歌手颜色和背景衬色。
- * @returns 封面色组，低彩度封面仅提供背景衬色
+ * 复用缩小后的图像生成歌曲背景，并提取前景配色。
+ * @param img - 封面图片元素
+ * @param includeBackground - 是否生成歌曲背景位图
+ * @returns 前景色及可选的背景位图
  */
-export const extractColorFromImageElement = (img: HTMLImageElement): CoverColorExtraction => {
+export const extractColorFromImageElement = (
+  img: HTMLImageElement,
+  includeBackground = false,
+): CoverColorExtraction => {
   const canvas = document.createElement("canvas");
   canvas.width = COVER_SAMPLE_SIZE;
   canvas.height = COVER_SAMPLE_SIZE;
@@ -378,10 +329,10 @@ export const extractColorFromImageElement = (img: HTMLImageElement): CoverColorE
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
-    return { primary: null, singerColors: [], ambientColors: [] };
+    return { primary: null, singerColors: [], background: null };
   }
   // 跨域无 CORS 头会污染 canvas；图片状态异常时 drawImage 也可能抛错
-  let data: Uint8ClampedArray;
+  let sample: ImageData;
   try {
     ctx.drawImage(
       img,
@@ -394,12 +345,13 @@ export const extractColorFromImageElement = (img: HTMLImageElement): CoverColorE
       COVER_SAMPLE_SIZE,
       COVER_SAMPLE_SIZE,
     );
-    data = ctx.getImageData(0, 0, COVER_SAMPLE_SIZE, COVER_SAMPLE_SIZE).data;
+    sample = ctx.getImageData(0, 0, COVER_SAMPLE_SIZE, COVER_SAMPLE_SIZE);
   } catch {
     canvas.width = 0;
     canvas.height = 0;
-    return { primary: null, singerColors: [], ambientColors: [] };
+    return { primary: null, singerColors: [], background: null };
   }
+  const { data } = sample;
   // RGBA → ARGB int
   const pixels: number[] = [];
   for (let y = COVER_EDGE_MARGIN; y < COVER_SAMPLE_SIZE - COVER_EDGE_MARGIN; y++) {
@@ -411,18 +363,22 @@ export const extractColorFromImageElement = (img: HTMLImageElement): CoverColorE
       for (let j = 0; j < weight; j++) pixels.push(argb);
     }
   }
-  // 量化只保留像素数组，读取后立即释放离屏位图。
+  let background: string | null = null;
+  if (includeBackground && pixels.length) {
+    ctx.putImageData(blurArtwork(sample), 0, 0);
+    background = canvas.toDataURL();
+  }
+  // 只保留缩小后的编码结果，释放绘图表面。
   canvas.width = 0;
   canvas.height = 0;
-  if (pixels.length === 0) return { primary: null, singerColors: [], ambientColors: [] };
+  if (pixels.length === 0) return { primary: null, singerColors: [], background };
   const quantized = QuantizerCelebi.quantize(pixels, 128);
   const picked = pickRepresentativeCoverColor(quantized);
-  const ambientColors = pickAmbientCoverColors(quantized, picked);
-  if (picked === null) return { primary: null, singerColors: [], ambientColors };
+  if (picked === null) return { primary: null, singerColors: [], background };
   return {
     primary: toCoverBaseColor(picked),
     singerColors: pickSingerCoverColors(quantized, picked),
-    ambientColors,
+    background,
   };
 };
 

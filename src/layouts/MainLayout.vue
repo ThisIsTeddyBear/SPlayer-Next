@@ -2,7 +2,6 @@
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
-import SongBackground from "@/components/SongBackground.vue";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
 import AudioInfoDialog from "@/components/modals/AudioInfoDialog.vue";
@@ -122,7 +121,6 @@ const playerBarInnerClass = computed(() => {
     :class="isPlayerExpanded ? 'scale-95 opacity-0 pointer-events-none' : ''"
     :inert="isPlayerExpanded"
   >
-    <SongBackground />
     <!-- 侧边栏 -->
     <aside
       class="shrink-0 bg-surface-panel overflow-y-auto z-10 transition-[width,margin] duration-300"

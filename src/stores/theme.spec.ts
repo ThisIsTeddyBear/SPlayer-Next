@@ -32,7 +32,7 @@ it("enables song theming by default and restores saved settings when turned off"
   theme.source = "custom";
   theme.customColor = "#2563eb";
   theme.songLoaded = true;
-  theme.songPalette = { accent: "#dc2626", colors: ["#dc2626"] };
+  theme.songArtwork = { accent: "#dc2626", background: "red-background" };
   scope.run(theme.init);
   expect(document.documentElement.dataset.songTheme).toBe("active");
   expect(document.documentElement.style.getPropertyValue("--s-on-surface")).toBe(
@@ -55,7 +55,7 @@ it("enables song theming by default and restores saved settings when turned off"
 it("restores the base theme when the loaded song is cleared", async () => {
   theme.mode = "dark";
   theme.songLoaded = true;
-  theme.songPalette = { accent: "#dc2626", colors: ["#dc2626"] };
+  theme.songArtwork = { accent: "#dc2626", background: "red-background" };
   scope.run(theme.init);
   theme.songLoaded = false;
   await nextTick();
@@ -85,10 +85,10 @@ it("uses neutral light and dark palettes for a loaded song without useful artwor
 it("keeps the background active with neutral UI colors after switching to grayscale art", async () => {
   theme.mode = "dark";
   theme.songLoaded = true;
-  theme.songPalette = { accent: "#dc2626", colors: ["#dc2626"] };
+  theme.songArtwork = { accent: "#dc2626", background: "red-background" };
   scope.run(theme.init);
 
-  theme.songPalette = { accent: null, colors: ["#181818", "#f0f0f0"] };
+  theme.songArtwork = { accent: null, background: "gray-background" };
   await nextTick();
   expect(theme.songThemeActive).toBe(true);
   expect(document.documentElement.dataset.songTheme).toBe("active");

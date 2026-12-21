@@ -3,7 +3,6 @@ import {
   extractColorFromImageElement,
   extractColorFromUrl,
   generateSongPalette,
-  hexToRgb,
   SOLID_PALETTE_DARK,
   SOLID_PALETTE_LIGHT,
 } from "./color";
@@ -11,7 +10,7 @@ import {
 const state = vi.hoisted(() => ({
   theme: {
     songThemeEnabled: true,
-    songPalette: null as { accent: string | null; colors: string[] } | null,
+    songArtwork: null as { accent: string | null; background: string } | null,
     coverColor: null as string | null,
     coverSingerColors: [] as string[],
   },
@@ -39,7 +38,7 @@ class ImageDouble {
 beforeEach(() => {
   images.length = 0;
   state.theme.songThemeEnabled = true;
-  state.theme.songPalette = null;
+  state.theme.songArtwork = null;
   state.theme.coverColor = null;
   state.theme.coverSingerColors = [];
   state.settings.player.followCoverColor = true;
@@ -64,9 +63,11 @@ beforeEach(() => {
               : [37, 99, 235];
         data.set([...rgb, 255], pixel * 4);
       }
-      return { data };
+      return { data, width: 64, height: 64 };
     },
+    putImageData: vi.fn(),
   };
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(() => source);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
     context as unknown as CanvasRenderingContext2D,
   );
@@ -115,7 +116,7 @@ it("keeps app colors independent of the player's lyric color switch", () => {
   state.settings.player.followCoverColor = false;
   extractColorFromUrl("cover://blue");
   images[0].onload?.();
-  expect(state.theme.songPalette?.colors).toHaveLength(1);
+  expect(state.theme.songArtwork?.background).toBe("cover://blue");
   expect(state.theme.coverColor).toBeNull();
   expect(state.theme.coverSingerColors).toEqual([]);
 });
@@ -124,33 +125,33 @@ it("ignores a late cover result after the current song is cleared", () => {
   extractColorFromUrl("cover://red");
   extractColorFromUrl(null);
   images[0].onload?.();
-  expect(state.theme.songPalette).toBeNull();
+  expect(state.theme.songArtwork).toBeNull();
   expect(state.theme.coverColor).toBeNull();
 });
 
 it("keeps the displayed palette while the next track has no thumbnail yet", () => {
   extractColorFromUrl("cover://red");
   images[0].onload?.();
-  const displayed = state.theme.songPalette;
-  expect(displayed?.colors).toHaveLength(1);
+  const displayed = state.theme.songArtwork;
+  expect(displayed?.background).toBe("cover://red");
 
   extractColorFromUrl("cover://blue");
   extractColorFromUrl(undefined);
   images[1].onload?.();
-  expect(state.theme.songPalette).toBe(displayed);
+  expect(state.theme.songArtwork).toBe(displayed);
 
   extractColorFromUrl(null);
-  expect(state.theme.songPalette).toBeNull();
+  expect(state.theme.songArtwork).toBeNull();
 });
 
 it("keeps the latest song's palette when older artwork finishes last", () => {
   extractColorFromUrl("cover://red");
   extractColorFromUrl("cover://blue");
   images[1].onload?.();
-  const latest = state.theme.songPalette;
-  expect(latest?.colors).toHaveLength(1);
+  const latest = state.theme.songArtwork;
+  expect(latest?.background).toBe("cover://blue");
   images[0].onload?.();
-  expect(state.theme.songPalette).toBe(latest);
+  expect(state.theme.songArtwork).toBe(latest);
 });
 
 it("clears the previous palette when artwork fails to load", () => {
@@ -158,7 +159,7 @@ it("clears the previous palette when artwork fails to load", () => {
   images[0].onload?.();
   extractColorFromUrl("cover://missing");
   images[1].onerror?.();
-  expect(state.theme.songPalette).toBeNull();
+  expect(state.theme.songArtwork).toBeNull();
   expect(state.theme.coverColor).toBeNull();
 });
 
@@ -172,27 +173,25 @@ it("retains grayscale artwork tones for the background and releases the sampling
   images[1].onload?.();
   expect(state.theme.coverColor).toBeNull();
   expect(state.theme.coverSingerColors).toEqual([]);
-  expect(state.theme.songPalette).toEqual({
+  expect(state.theme.songArtwork).toEqual({
     accent: null,
-    colors: ["#181818", "#f0f0f0"],
+    background: "cover://gray",
   });
   const canvas = createElement.mock.results[1].value as HTMLCanvasElement;
   expect(canvas.width).toBe(0);
   expect(canvas.height).toBe(0);
 });
 
-it("uses at most three colors sampled from the artwork for ambient gradients", () => {
+it("keeps the artwork's color regions and softens the transitions between them", () => {
   const image = new ImageDouble();
   image.src = "cover://mixed";
-  const result = extractColorFromImageElement(image as unknown as HTMLImageElement);
-  expect(result.ambientColors).toHaveLength(3);
-  const sampled = ["#dc2626", "#2563eb", "#16a34a"].map((hex) =>
-    hexToRgb(hex).split(" ").map(Number),
-  );
-  for (const color of result.ambientColors) {
-    const actual = hexToRgb(color).split(" ").map(Number);
-    expect(
-      sampled.some((rgb) => rgb.every((channel, i) => Math.abs(channel - actual[i]) <= 8)),
-    ).toBe(true);
-  }
+  const result = extractColorFromImageElement(image as unknown as HTMLImageElement, true);
+  const context = vi.mocked(HTMLCanvasElement.prototype.getContext).mock.results[0]
+    .value as CanvasRenderingContext2D;
+  const [{ data, width }] = vi.mocked(context.putImageData).mock.calls[0];
+  const redAt = (row: number) => data[row * width * 4];
+
+  expect(result.background).toBe(image.src);
+  expect(redAt(0)).toBeGreaterThan(redAt(21));
+  expect(redAt(21)).toBeGreaterThan(redAt(42));
 });

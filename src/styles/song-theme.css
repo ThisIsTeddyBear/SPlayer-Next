@@ -1,12 +1,7 @@
 html[data-song-theme="active"] [data-app-theme] :is(.bg-surface-panel, .bg-surface-alt),
 html[data-song-theme="active"] [data-app-theme].bg-surface-panel,
 html[data-song-theme="active"] [data-app-theme].glass-panel {
-  background-color: rgb(var(--s-surface-panel) / 0.76);
-}
-
-html[data-song-theme="active"] [data-app-theme] :where(h1, h2, h3) {
-  color: color-mix(in srgb, rgb(var(--s-primary)) 30%, rgb(var(--s-on-surface)));
-  transition: color 350ms ease;
+  background-color: rgb(var(--s-surface-panel) / 0.82);
 }
 
 html[data-song-theme="active"] [data-app-theme]:is([role="dialog"], [role="alertdialog"]) {
@@ -74,10 +69,6 @@ html[data-song-theme="active"] [data-app-theme] > aside {
 
 @media (prefers-reduced-motion: reduce) {
   html[data-song-theme="active"] [data-app-theme] > aside {
-    transition: none;
-  }
-
-  html[data-song-theme="active"] [data-app-theme] :where(h1, h2, h3) {
     transition: none;
   }
 }

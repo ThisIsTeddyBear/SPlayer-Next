@@ -3,6 +3,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { useThemeStore } from "@/stores/theme";
 import { useStatusStore } from "@/stores/status";
+import SongBackground from "@/components/SongBackground.vue";
 import { extractColorFromUrl } from "@/utils/color";
 
 const settings = useSettingsStore();
@@ -35,5 +36,6 @@ watchEffect(() => {
 
 <template>
   <AppBackground />
+  <SongBackground />
   <RouterView />
 </template>

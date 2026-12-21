@@ -48,7 +48,8 @@ img {
 :root {
   --s-app-bg: rgb(var(--s-surface));
 }
-html[data-appearance-style="image"] {
+html[data-appearance-style="image"],
+html[data-song-theme="active"] {
   --s-app-bg: transparent;
 }
 

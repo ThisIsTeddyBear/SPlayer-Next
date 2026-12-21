@@ -24,7 +24,7 @@ export const useThemeStore = defineStore(
     /** 歌曲主题独立于用户保存的基础主题，关闭后直接恢复原设置。 */
     const songThemeEnabled = ref(true);
     const songLoaded = ref(false);
-    const songPalette = shallowRef<{ accent: string | null; colors: string[] } | null>(null);
+    const songArtwork = shallowRef<{ accent: string | null; background: string } | null>(null);
     /** 封面取色 HEX */
     const coverColor = ref<string | null>(null);
     /** 封面提取出的歌手轨道颜色 */
@@ -47,7 +47,7 @@ export const useThemeStore = defineStore(
     );
 
     const songThemeInUse = computed(() => songThemeEnabled.value && songLoaded.value);
-    const songThemeActive = computed(() => songThemeInUse.value && songPalette.value !== null);
+    const songThemeActive = computed(() => songThemeInUse.value && songArtwork.value !== null);
 
     /** 系统暗色偏好 */
     const systemDark = usePreferredDark();
@@ -83,7 +83,7 @@ export const useThemeStore = defineStore(
       const useSolid =
         source.value === "solid" || (source.value === "cover" && !trackedColorForCover.value);
       const neutral = isDark.value ? SOLID_PALETTE_DARK : SOLID_PALETTE_LIGHT;
-      const songAccent = songPalette.value?.accent;
+      const songAccent = songArtwork.value?.accent;
       const palette = songThemeInUse.value
         ? songAccent
           ? generateSongPalette(songAccent, isDark.value)
@@ -145,7 +145,7 @@ export const useThemeStore = defineStore(
           effectiveStyle,
           songThemeEnabled,
           songLoaded,
-          songPalette,
+          songArtwork,
         ],
         () => apply(),
       );
@@ -157,8 +157,7 @@ export const useThemeStore = defineStore(
       customColor,
       songThemeEnabled,
       songLoaded,
-      songPalette,
-      songThemeInUse,
+      songArtwork,
       songThemeActive,
       coverColor,
       coverSingerColors,
