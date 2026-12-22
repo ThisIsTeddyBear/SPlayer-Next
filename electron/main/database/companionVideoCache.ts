@@ -3,7 +3,7 @@ import { playerLog } from "@main/utils/logger";
 import { getDb } from "./index";
 
 /** 原生匹配或片段合并规则变更时递增。 */
-const ALGORITHM_VERSION = 3;
+const ALGORITHM_VERSION = 4;
 /** 自动取景规则变更时递增，不影响波形匹配结果。 */
 const FRAMING_ALGORITHM_VERSION = 1;
 const MAX_CACHE_ENTRIES = 5_000;

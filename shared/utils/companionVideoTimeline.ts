@@ -11,11 +11,9 @@ const MIN_ANCHORED_MATCH_MS = 3_000;
 const MIN_ANCHORED_COVERAGE = 0.25;
 const MAX_NEARBY_GAP_MS = 4_000;
 const MIN_NEARBY_HIT_MS = 2_000;
-const MAX_BRIDGE_MS = 30_000;
-const MAX_EDGE_MS = 12_000;
-const MAX_OFFSET_CHANGE_MS = 240;
-const MIN_BRIDGE_RATE = 0.96;
-const MAX_BRIDGE_RATE = 1.04;
+const MIN_BRIDGE_RATE = 0.85;
+const MAX_BRIDGE_RATE = 1.15;
+const MAX_CUTAWAY_MS = 12_000;
 
 interface MatchHit {
   segment: CompanionVideoSegment;
@@ -128,11 +126,23 @@ export const buildCompanionVideoTimeline = (
     });
   }
 
-  const anchorIndexes = groups.flatMap(({ hits }, index) =>
-    hits.some(({ longestMatchMs }) => longestMatchMs >= COMPANION_VIDEO_MIN_SEGMENT_MS)
-      ? [index]
-      : [],
-  );
+  const anchorIndexes = groups.flatMap(({ hits, segment }, index) => {
+    const matchedMs = hits.reduce((sum, { segment }) => sum + duration(segment), 0);
+    const hasLongHit = hits.some(
+      ({ longestMatchMs }) => longestMatchMs >= COMPANION_VIDEO_MIN_SEGMENT_MS,
+    );
+    const before = groups[index - 1]?.segment;
+    const after = groups[index + 1]?.segment;
+    const hasSupportingHits =
+      matchedMs >= COMPANION_VIDEO_MIN_SEGMENT_MS &&
+      hits.length >= 2 &&
+      hits.some(({ longestMatchMs }) => longestMatchMs >= MIN_NEARBY_HIT_MS) &&
+      (!before ||
+        (before.audioEndMs <= segment.audioStartMs && videoEnd(before) <= segment.videoStartMs)) &&
+      (!after ||
+        (segment.audioEndMs <= after.audioStartMs && videoEnd(segment) <= after.videoStartMs));
+    return hasLongHit || hasSupportingHits ? [index] : [];
+  });
   if (!anchorIndexes.length) return [];
 
   const timeline: CompanionVideoSegment[] = [];
@@ -166,17 +176,60 @@ export const buildCompanionVideoTimeline = (
   return timeline;
 };
 
-/** 用相邻匹配推算可连续播放的间隔，保留匹配片段各自的原始时间。 */
+/** 优先填入两端之间的画面；不足时借用邻近镜头，最后一帧可覆盖剩余时间。 */
+const fillGap = (
+  ranges: CompanionVideoContinuation[],
+  audioStartMs: number,
+  audioEndMs: number,
+  footageStart: number,
+  footageEnd: number,
+  videoDurationMs: number,
+  alignEnd = false,
+): void => {
+  const gap = audioEndMs - audioStartMs;
+  if (gap <= 0) return;
+
+  let start = Math.min(footageStart, videoDurationMs);
+  let end = Math.max(start, Math.min(footageEnd, videoDurationMs));
+  const cutaway = Math.min(gap, MAX_CUTAWAY_MS, videoDurationMs);
+  if (gap > MAX_GAP_MS && end - start < Math.min(gap * MIN_BRIDGE_RATE, cutaway)) {
+    start = Math.max(0, Math.min(end - cutaway, videoDurationMs - cutaway));
+    end = start + cutaway;
+  }
+  if (alignEnd && end - start > gap) start = end - gap;
+
+  const available = end - start;
+  const ratio = available / gap;
+  const videoRate = ratio > MAX_BRIDGE_RATE ? 1 : Math.max(MIN_BRIDGE_RATE, ratio);
+  const playedMs = ratio >= MIN_BRIDGE_RATE ? gap : Math.floor(available / videoRate);
+  if (playedMs > 0) {
+    ranges.push({
+      audioStartMs,
+      audioEndMs: audioStartMs + playedMs,
+      videoStartMs: start,
+      videoRate,
+    });
+  }
+  if (playedMs < gap) {
+    ranges.push({
+      audioStartMs: audioStartMs + playedMs,
+      audioEndMs,
+      videoStartMs: start + playedMs * videoRate,
+      videoRate: 0,
+    });
+  }
+};
+
+/** 保留匹配片段的原始时间，为已确认的视频补齐其余播放区间。 */
 export const inferCompanionVideoContinuations = (
   matches: readonly CompanionVideoSegment[],
   audioDurationMs: number,
   videoDurationMs: number,
 ): CompanionVideoContinuation[] => {
-  if (audioDurationMs <= 0 || videoDurationMs <= 0 || matches.length < 2) return [];
+  if (audioDurationMs <= 0 || videoDurationMs <= 0 || !matches.length) return [];
   const ranges: CompanionVideoContinuation[] = [];
   let previous = matches[0];
-  let firstBridgeIsSafe = false;
-  let lastBridgeIsSafe = false;
+  fillGap(ranges, 0, previous.audioStartMs, 0, previous.videoStartMs, videoDurationMs, true);
 
   for (let index = 1; index < matches.length; index++) {
     const next = matches[index];
@@ -184,63 +237,39 @@ export const inferCompanionVideoContinuations = (
 
     const audioGap = next.audioStartMs - previous.audioEndMs;
     const videoStartMs = videoEnd(previous);
-    const videoGap = next.videoStartMs - videoStartMs;
-    // 短间隔内的微小偏移是匹配粒度误差，原速播放可避免瞬间切回封面。
-    const useNominalRate = audioGap <= MAX_GAP_MS && videoGap > 0 && sameOffset(previous, next);
-    const videoRate = audioGap > 0 && !useNominalRate ? videoGap / audioGap : 1;
-    const bridgeIsSafe =
-      audioGap >= 0 &&
-      audioGap <= MAX_BRIDGE_MS &&
-      videoGap >= 0 &&
-      Math.abs(videoGap - audioGap) <= MAX_OFFSET_CHANGE_MS &&
-      videoRate >= MIN_BRIDGE_RATE &&
-      videoRate <= MAX_BRIDGE_RATE &&
-      next.videoStartMs <= videoDurationMs &&
-      (!useNominalRate || videoStartMs + audioGap <= videoDurationMs);
-
-    if (index === 1) firstBridgeIsSafe = bridgeIsSafe;
-    lastBridgeIsSafe = bridgeIsSafe;
-    if (bridgeIsSafe && audioGap > 0) {
+    // 短间隔内优先消除指纹粒度带来的微小变速。
+    if (
+      audioGap > 0 &&
+      audioGap <= MAX_GAP_MS &&
+      sameOffset(previous, next) &&
+      videoStartMs + audioGap <= videoDurationMs
+    ) {
       ranges.push({
         audioStartMs: previous.audioEndMs,
         audioEndMs: next.audioStartMs,
         videoStartMs,
-        videoRate,
+        videoRate: 1,
       });
+    } else {
+      fillGap(
+        ranges,
+        previous.audioEndMs,
+        next.audioStartMs,
+        videoStartMs,
+        next.videoStartMs,
+        videoDurationMs,
+      );
     }
     previous = next;
   }
 
-  const first = matches[0];
-  const intro = Math.min(first.audioStartMs, first.videoStartMs);
-  if (
-    firstBridgeIsSafe &&
-    duration(first) >= COMPANION_VIDEO_MIN_SEGMENT_MS &&
-    first.audioStartMs <= MAX_EDGE_MS &&
-    intro > 0
-  ) {
-    ranges.unshift({
-      audioStartMs: first.audioStartMs - intro,
-      audioEndMs: first.audioStartMs,
-      videoStartMs: first.videoStartMs - intro,
-      videoRate: 1,
-    });
-  }
-  const lastVideoEnd = videoEnd(previous);
-  const remainingAudio = audioDurationMs - previous.audioEndMs;
-  const outro = Math.min(remainingAudio, videoDurationMs - lastVideoEnd);
-  if (
-    lastBridgeIsSafe &&
-    duration(previous) >= COMPANION_VIDEO_MIN_SEGMENT_MS &&
-    remainingAudio <= MAX_EDGE_MS &&
-    outro > 0
-  ) {
-    ranges.push({
-      audioStartMs: previous.audioEndMs,
-      audioEndMs: previous.audioEndMs + outro,
-      videoStartMs: lastVideoEnd,
-      videoRate: 1,
-    });
-  }
+  fillGap(
+    ranges,
+    previous.audioEndMs,
+    audioDurationMs,
+    videoEnd(previous),
+    videoDurationMs,
+    videoDurationMs,
+  );
   return ranges;
 };

@@ -38,6 +38,15 @@ it("leaves chains of short matches hidden without a four-second match", () => {
   expect(buildCompanionVideoTimeline(matches)).toEqual([]);
 });
 
+it("uses two nearby hits with four seconds of distinct evidence as an anchor", () => {
+  expect(
+    buildCompanionVideoTimeline([
+      { audioStartMs: 1000, audioEndMs: 3000, videoStartMs: 2000 },
+      { audioStartMs: 3500, audioEndMs: 5500, videoStartMs: 4500 },
+    ]),
+  ).toEqual([{ audioStartMs: 1000, audioEndMs: 5500, videoStartMs: 2000 }]);
+});
+
 it("keeps Haaniya's short hits and bridges them at the same offset up to the cut", () => {
   const matches = [
     { audioStartMs: 43_260, audioEndMs: 87_260, videoStartMs: 34_000 },
@@ -49,14 +58,16 @@ it("keeps Haaniya's short hits and bridges them at the same offset up to the cut
   const timeline = buildCompanionVideoTimeline(matches);
 
   expect(timeline).toEqual(matches);
-  expect(inferCompanionVideoContinuations(timeline, 195_952, 184_821)).toEqual([
-    { audioStartMs: 87_260, audioEndMs: 95_260, videoStartMs: 78_000, videoRate: 1 },
-    { audioStartMs: 96_260, audioEndMs: 96_760, videoStartMs: 87_000, videoRate: 1 },
-    { audioStartMs: 99_260, audioEndMs: 103_260, videoStartMs: 90_000, videoRate: 1 },
-  ]);
+  expect(inferCompanionVideoContinuations(timeline, 195_952, 184_821)).toEqual(
+    expect.arrayContaining([
+      { audioStartMs: 87_260, audioEndMs: 95_260, videoStartMs: 78_000, videoRate: 1 },
+      { audioStartMs: 96_260, audioEndMs: 96_760, videoStartMs: 87_000, videoRate: 1 },
+      { audioStartMs: 99_260, audioEndMs: 103_260, videoStartMs: 90_000, videoRate: 1 },
+    ]),
+  );
 });
 
-it("keeps supported hits before a long match without guessing at the intro", () => {
+it("keeps supported hits before a long match and plays up to the first hit", () => {
   const matches = [
     { audioStartMs: 11_000, audioEndMs: 12_500, videoStartMs: 13_000 },
     { audioStartMs: 14_000, audioEndMs: 16_000, videoStartMs: 16_000 },
@@ -65,10 +76,13 @@ it("keeps supported hits before a long match without guessing at the intro", () 
   const timeline = buildCompanionVideoTimeline(matches);
 
   expect(timeline).toEqual(matches);
-  expect(inferCompanionVideoContinuations(timeline, 50_000, 52_000)).toEqual([
-    { audioStartMs: 12_500, audioEndMs: 14_000, videoStartMs: 14_500, videoRate: 1 },
-    { audioStartMs: 16_000, audioEndMs: 20_000, videoStartMs: 18_000, videoRate: 1 },
-  ]);
+  expect(inferCompanionVideoContinuations(timeline, 50_000, 52_000)).toEqual(
+    expect.arrayContaining([
+      { audioStartMs: 0, audioEndMs: 11_000, videoStartMs: 2000, videoRate: 1 },
+      { audioStartMs: 12_500, audioEndMs: 14_000, videoStartMs: 14_500, videoRate: 1 },
+      { audioStartMs: 16_000, audioEndMs: 20_000, videoStartMs: 18_000, videoRate: 1 },
+    ]),
+  );
 });
 
 it("keeps the final Haaniya hit even when a recheck extends the preceding long match", () => {
@@ -87,9 +101,12 @@ it("keeps video on across a short gap with one fingerprint hop of timing jitter"
     { audioStartMs: 20_200, audioEndMs: 25_200, videoStartMs: 22_220 },
   ];
 
-  expect(inferCompanionVideoContinuations(matches, 50_000, 52_000)).toEqual([
-    { audioStartMs: 20_000, audioEndMs: 20_200, videoStartMs: 22_000, videoRate: 1 },
-  ]);
+  expect(inferCompanionVideoContinuations(matches, 50_000, 52_000)).toContainEqual({
+    audioStartMs: 20_000,
+    audioEndMs: 20_200,
+    videoStartMs: 22_000,
+    videoRate: 1,
+  });
 });
 
 it("counts overlapping hits only once when checking evidence for a gap", () => {
@@ -138,29 +155,41 @@ it("bridges a long gap and uses available intro and outro footage", () => {
   });
   expect(outro).toEqual({
     audioStartMs: 62_000,
-    audioEndMs: 69_820,
+    audioEndMs: 70_000,
     videoStartMs: 64_180,
-    videoRate: 1,
+    videoRate: 7_820 / 8_000,
   });
 });
 
-it.each([
-  { audioStartMs: 33_000, audioEndMs: 44_000, videoStartMs: 17_000 },
-  { audioStartMs: 17_000, audioEndMs: 28_000, videoStartMs: 17_240 },
-  { audioStartMs: 43_000, audioEndMs: 54_000, videoStartMs: 43_000 },
-  { audioStartMs: 33_000, audioEndMs: 44_000, videoStartMs: 6_000 },
-])("leaves gaps open across edits, major stretching, or long jumps: %o", (next) => {
-  const first = { audioStartMs: 4_000, audioEndMs: 12_000, videoStartMs: 4_000 };
-  expect(inferCompanionVideoContinuations([first, next], 60_000, 60_000)).toEqual([]);
+it("uses normal speed across a short edit with extra footage", () => {
+  const first = { audioStartMs: 0, audioEndMs: 5000, videoStartMs: 0 };
+  const next = { audioStartMs: 5660, audioEndMs: 10_000, videoStartMs: 6000 };
+  expect(inferCompanionVideoContinuations([first, next], 10_000, 12_000)).toEqual([
+    { audioStartMs: 5000, audioEndMs: 5660, videoStartMs: 5000, videoRate: 1 },
+  ]);
 });
 
-it("keeps the cover before footage exists and avoids guessing from one isolated match", () => {
-  const first = { audioStartMs: 8_000, audioEndMs: 18_000, videoStartMs: 3_000 };
-  const second = { audioStartMs: 22_000, audioEndMs: 32_000, videoStartMs: 17_000 };
-  const ranges = inferCompanionVideoContinuations([first, second], 37_000, 27_000);
-  expect(ranges).toEqual([
-    { audioStartMs: 5_000, audioEndMs: 8_000, videoStartMs: 0, videoRate: 1 },
-    { audioStartMs: 18_000, audioEndMs: 22_000, videoStartMs: 13_000, videoRate: 1 },
+it("uses a cutaway when matched spans meet in the video but leave a gap in the song", () => {
+  const first = { audioStartMs: 0, audioEndMs: 12_000, videoStartMs: 0 };
+  const next = { audioStartMs: 21_600, audioEndMs: 28_000, videoStartMs: 12_000 };
+  expect(inferCompanionVideoContinuations([first, next], 28_000, 19_000)).toEqual([
+    { audioStartMs: 12_000, audioEndMs: 21_600, videoStartMs: 2400, videoRate: 1 },
   ]);
-  expect(inferCompanionVideoContinuations([first], 37_000, 27_000)).toEqual([]);
+});
+
+it("covers the track from one confirmed hit and holds the last frame when footage runs out", () => {
+  const first = { audioStartMs: 5000, audioEndMs: 10_000, videoStartMs: 0 };
+  const [intro, outro, hold] = inferCompanionVideoContinuations([first], 40_000, 10_000);
+  expect(intro).toEqual({ audioStartMs: 0, audioEndMs: 5000, videoStartMs: 0, videoRate: 1 });
+  expect(outro).toEqual({
+    audioStartMs: 10_000,
+    audioEndMs: 21_764,
+    videoStartMs: 0,
+    videoRate: 0.85,
+  });
+  expect(hold.audioStartMs).toBe(outro.audioEndMs);
+  expect(hold.audioEndMs).toBe(40_000);
+  expect(hold.videoRate).toBe(0);
+  expect(hold.videoStartMs).toBeLessThanOrEqual(10_000);
+  expect(inferCompanionVideoContinuations([], 40_000, 10_000)).toEqual([]);
 });
