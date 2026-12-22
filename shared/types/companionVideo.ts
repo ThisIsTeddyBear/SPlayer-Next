@@ -8,7 +8,6 @@ export interface CompanionVideoSegment {
 }
 
 export interface CompanionVideoContinuation extends CompanionVideoSegment {
-  /** 零表示保持当前画面。 */
   videoRate: number;
 }
 

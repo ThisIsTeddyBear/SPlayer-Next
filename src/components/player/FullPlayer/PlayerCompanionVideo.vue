@@ -117,12 +117,8 @@ const syncVideo = (): void => {
 
   const segmentRate = segment.videoRate ?? 1;
   const baseRate = status.speed * segmentRate;
-  const durationMs = video.duration * 1000;
-  const target =
-    segmentRate === 0
-      ? Math.min(segment.videoStartMs, Math.max(0, durationMs - 50))
-      : segment.videoStartMs + (position - segment.audioStartMs) * segmentRate;
-  if (target >= durationMs) {
+  const target = segment.videoStartMs + (position - segment.audioStartMs) * segmentRate;
+  if (target >= video.duration * 1000) {
     visible.value = false;
     video.pause();
     return;
@@ -142,7 +138,7 @@ const syncVideo = (): void => {
     largeDriftSince = undefined;
   }
 
-  const playing = segmentRate > 0 && status.isPlaying && !isSeeking();
+  const playing = status.isPlaying && !isSeeking();
   if (!playing) video.pause();
   if (video.seeking) return;
 
@@ -171,7 +167,7 @@ const syncVideo = (): void => {
     lastAlignmentTarget = target;
     largeDriftSince = undefined;
     if (Math.abs(drift) > 35) {
-      if (playing) video.playbackRate = baseRate;
+      video.playbackRate = baseRate;
       video.currentTime = target / 1000;
       return;
     }

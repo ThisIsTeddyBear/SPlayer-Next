@@ -14,16 +14,12 @@ const BLOCK_FRAMES: usize = 100;
 const SECTION_FRAMES: usize = 25;
 const MAX_FRAMES: usize = 15 * 60 * SAMPLE_RATE / HOP_SIZE;
 const MIN_MATCH: f32 = 0.66;
-const MIN_CANDIDATE_MATCH: f32 = 0.52;
 const MIN_SECTION_MATCH: f32 = 0.58;
 const MIN_RECHECK_MATCH: f32 = 0.72;
 const MIN_RECHECK_ANCHOR_MS: u32 = 4_000;
 const MAX_RECHECK_GAP_MS: u32 = 10_000;
 const MIN_PEAK_GAP: f32 = 0.035;
 const SAME_PEAK_FRAMES: usize = 10;
-const MAX_BLOCK_CANDIDATES: usize = 6;
-const OFFSET_TOLERANCE_FRAMES: usize = 2;
-const MAX_RUN_GAP_FRAMES: usize = MAX_RECHECK_GAP_MS as usize / HOP_MS as usize;
 
 type Feature = [f32; BANDS];
 
@@ -31,20 +27,6 @@ pub struct Segment {
     pub audio_start_ms: u32,
     pub audio_end_ms: u32,
     pub video_start_ms: u32,
-}
-
-struct Candidate {
-    audio_start: usize,
-    video_start: usize,
-    len: usize,
-    score: f32,
-    unique: bool,
-}
-
-impl Candidate {
-    fn offset_change(&self, next: &Self) -> usize {
-        (self.audio_start + next.video_start).abs_diff(next.audio_start + self.video_start)
-    }
 }
 
 /// 按频带提取短时能量变化，减少音量差、压缩编码和混音差异对匹配的影响。
@@ -129,11 +111,8 @@ fn recover_matched_sections(
             continue;
         };
         let video_start_ms = previous.video_start_ms + previous_length;
-        let Some(video_gap) = next.video_start_ms.checked_sub(video_start_ms) else {
-            continue;
-        };
         if gap > MAX_RECHECK_GAP_MS
-            || video_gap.abs_diff(gap) > OFFSET_TOLERANCE_FRAMES as u32 * HOP_MS
+            || next.video_start_ms.checked_sub(video_start_ms) != Some(gap)
             || previous_length.max(next_length) < MIN_RECHECK_ANCHOR_MS
         {
             continue;
@@ -141,7 +120,7 @@ fn recover_matched_sections(
 
         let audio_start = (previous.audio_end_ms / HOP_MS) as usize;
         let video_start = (video_start_ms / HOP_MS) as usize;
-        let gap_frames = (gap.min(video_gap) / HOP_MS) as usize;
+        let gap_frames = (gap / HOP_MS) as usize;
         let audio_gap = &audio[audio_start..audio_start + gap_frames];
         let video_gap = &video[video_start..video_start + gap_frames];
         for (index, (audio_section, video_section)) in audio_gap
@@ -163,51 +142,7 @@ fn recover_matched_sections(
     recovered
 }
 
-/// 选择双轨均向前的匹配路径，对缺乏连续证据的偏移变化加罚。
-fn select_match_path(candidates: &[Candidate]) -> Vec<&Candidate> {
-    let mut best = Vec::with_capacity(candidates.len());
-    let mut previous = Vec::with_capacity(candidates.len());
-    for (index, candidate) in candidates.iter().enumerate() {
-        let mut preceding_score = 0.0;
-        let mut preceding_index = None;
-        for (prior_index, prior) in candidates[..index].iter().enumerate() {
-            if prior.video_start + prior.len > candidate.video_start
-                || prior.audio_start + prior.len > candidate.audio_start + OFFSET_TOLERANCE_FRAMES
-            {
-                continue;
-            }
-            let change = prior.offset_change(candidate);
-            let penalty = if change <= OFFSET_TOLERANCE_FRAMES {
-                0.0
-            } else {
-                0.22 + (change as f32 / 1000.0).min(0.18)
-            };
-            let score = best[prior_index] - penalty;
-            if score > preceding_score {
-                preceding_score = score;
-                preceding_index = Some(prior_index);
-            }
-        }
-        let weight = candidate.len as f32 / BLOCK_FRAMES as f32;
-        best.push(preceding_score + (candidate.score - MIN_CANDIDATE_MATCH) * weight);
-        previous.push(preceding_index);
-    }
-
-    let mut path = Vec::new();
-    let mut current = best
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(i, _)| i);
-    while let Some(index) = current {
-        path.push(&candidates[index]);
-        current = previous[index];
-    }
-    path.reverse();
-    path
-}
-
-/// 利用归一化互相关保留多个候选，再沿匹配路径复核短区段。
+/// 利用归一化互相关在完整音轨中搜索各视频片段，拒绝置信度不足或有歧义的峰值。
 fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
     if audio.len() < BLOCK_FRAMES || video.len() < BLOCK_FRAMES {
         return Vec::new();
@@ -240,7 +175,7 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
     let mut spectrum = vec![Complex32::default(); fft_size];
     let mut correlation = vec![Complex32::default(); fft_size];
     let mut scores = vec![0.0f32; audio.len()];
-    let mut candidates = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
 
     for (index, block) in video.chunks(BLOCK_FRAMES).enumerate() {
         if block.len() < BLOCK_FRAMES / 2 {
@@ -267,6 +202,8 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
         inverse.process_with_scratch(&mut correlation, &mut scratch);
 
         let scores = &mut scores[..=audio.len() - block.len()];
+        let mut best = 0;
+        let mut best_score = 0.0;
         for (start, score) in scores.iter_mut().enumerate() {
             let audio_energy = (energies[start + block.len()] - energies[start]) as f32;
             let denominator = fft_size as f32 * (audio_energy * video_energy).sqrt();
@@ -275,104 +212,52 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
             } else {
                 correlation[start].re / denominator
             };
-        }
-
-        let first = candidates.len();
-        for _ in 0..MAX_BLOCK_CANDIDATES {
-            let Some((start, score)) = scores
-                .iter()
-                .copied()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-            else {
-                break;
-            };
-            if score <= MIN_CANDIDATE_MATCH {
-                break;
+            if *score > best_score {
+                best = start;
+                best_score = *score;
             }
-            candidates.push(Candidate {
-                audio_start: start,
-                video_start: index * BLOCK_FRAMES,
-                len: block.len(),
-                score,
-                unique: false,
-            });
-            let left = start.saturating_sub(SAME_PEAK_FRAMES);
-            let right = (start + SAME_PEAK_FRAMES + 1).min(scores.len());
-            scores[left..right].fill(0.0);
         }
-        let block_candidates = &mut candidates[first..];
-        let second = block_candidates
-            .get(1)
-            .map_or(0.0, |candidate| candidate.score);
-        if let Some(best) = block_candidates.first_mut() {
-            best.unique = best.score >= MIN_MATCH && best.score - second >= MIN_PEAK_GAP;
-        }
-    }
 
-    let path = select_match_path(&candidates);
-    if !path.iter().any(|candidate| candidate.unique) {
-        return Vec::new();
-    }
-    let mut segments: Vec<Segment> = Vec::new();
-    for run in path.chunk_by(|prior, next| {
-        prior.offset_change(next) <= OFFSET_TOLERANCE_FRAMES
-            && next.video_start - (prior.video_start + prior.len) <= MAX_RUN_GAP_FRAMES
-    }) {
-        // 重复段需要多个强命中互证，弱命中只补充已有锚点的连续区段。
-        if !run.iter().any(|candidate| candidate.unique)
-            && run
-                .iter()
-                .filter(|candidate| candidate.score >= MIN_MATCH)
-                .count()
-                < 2
-        {
+        let second = scores
+            .iter()
+            .enumerate()
+            .filter(|(start, _)| start.abs_diff(best) > SAME_PEAK_FRAMES)
+            .map(|(_, score)| *score)
+            .fold(0.0f32, f32::max);
+        if best_score < MIN_MATCH || best_score - second < MIN_PEAK_GAP {
             continue;
         }
 
-        for candidate in run {
-            let block = &video[candidate.video_start..candidate.video_start + candidate.len];
-            for (section_index, section) in block.chunks(SECTION_FRAMES).enumerate() {
-                let offset = section_index * SECTION_FRAMES;
-                let audio_start = candidate.audio_start + offset;
-                let audio_section = &audio[audio_start..audio_start + section.len()];
-                if !section_matches(audio_section, section, MIN_SECTION_MATCH) {
+        // 复核较短的区段，避免一个高分窗口掩盖内部的剪辑点。
+        for (section_index, section) in block.chunks(SECTION_FRAMES).enumerate() {
+            let offset = section_index * SECTION_FRAMES;
+            let audio_start = best + offset;
+            let audio_section = &audio[audio_start..audio_start + section.len()];
+            if !section_matches(audio_section, section, MIN_SECTION_MATCH) {
+                continue;
+            }
+
+            let video_start_ms = (index * BLOCK_FRAMES + offset) as u32 * HOP_MS;
+            let audio_start_ms = audio_start as u32 * HOP_MS;
+            let duration_ms = section.len() as u32 * HOP_MS;
+            if let Some(last) = segments.last_mut() {
+                let last_video_end_ms = last.video_start_ms + last.audio_end_ms - last.audio_start_ms;
+                if video_start_ms == last_video_end_ms
+                    && audio_start_ms.abs_diff(last.audio_end_ms) <= 2 * HOP_MS
+                {
+                    last.audio_end_ms += duration_ms;
                     continue;
                 }
-
-                let mut video_start_ms = (candidate.video_start + offset) as u32 * HOP_MS;
-                let mut audio_start_ms = audio_start as u32 * HOP_MS;
-                let audio_end_ms = audio_start_ms + section.len() as u32 * HOP_MS;
-                if let Some(last) = segments.last_mut() {
-                    let last_video_end_ms =
-                        last.video_start_ms + last.audio_end_ms - last.audio_start_ms;
-                    if video_start_ms == last_video_end_ms
-                        && audio_start_ms.abs_diff(last.audio_end_ms) <= 2 * HOP_MS
-                        && audio_end_ms > last.audio_end_ms
-                    {
-                        // 取较短的终点，避免合并后的映射越过任一轨的已匹配数据。
-                        last.audio_end_ms =
-                            audio_end_ms.min(last.audio_end_ms + section.len() as u32 * HOP_MS);
-                        continue;
-                    }
-                    let trim = last
-                        .audio_end_ms
-                        .saturating_sub(audio_start_ms)
-                        .max(last_video_end_ms.saturating_sub(video_start_ms));
-                    audio_start_ms += trim;
-                    video_start_ms += trim;
-                }
-                if audio_start_ms < audio_end_ms {
-                    segments.push(Segment {
-                        audio_start_ms,
-                        audio_end_ms,
-                        video_start_ms,
-                    });
-                }
             }
+            segments.push(Segment {
+                audio_start_ms,
+                audio_end_ms: audio_start_ms + duration_ms,
+                video_start_ms,
+            });
         }
     }
 
+    segments.sort_by_key(|segment| segment.audio_start_ms);
     let recovered = recover_matched_sections(audio, video, &segments);
     if !recovered.is_empty() {
         segments.extend(recovered);
@@ -414,26 +299,6 @@ mod tests {
         assert_eq!(matches[1].audio_start_ms, 9_200);
         assert_eq!(matches[1].audio_end_ms, 13_200);
         assert_eq!(matches[1].video_start_ms, 6_000);
-    }
-
-    #[test]
-    fn uses_surrounding_blocks_to_place_a_repeated_phrase() {
-        let mut seed = 17u32;
-        let mut audio: Vec<Feature> = (0..800)
-            .map(|_| {
-                std::array::from_fn(|_| {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    (seed >> 24) as f32 / 128.0 - 1.0
-                })
-            })
-            .collect();
-        audio.copy_within(100..300, 500);
-        let matches = match_blocks(&audio, &audio[..400]);
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].audio_start_ms, 0);
-        assert_eq!(matches[0].audio_end_ms, 8_000);
-        assert_eq!(matches[0].video_start_ms, 0);
-        assert!(match_blocks(&audio, &audio[100..300]).is_empty());
     }
 
     #[test]
