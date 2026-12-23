@@ -258,24 +258,6 @@ onBeforeUnmount(() => element.value?.pause());
 </template>
 
 <style scoped>
-@property --companion-glow-left {
-  syntax: "<color>";
-  inherits: false;
-  initial-value: black;
-}
-
-@property --companion-glow-center {
-  syntax: "<color>";
-  inherits: false;
-  initial-value: black;
-}
-
-@property --companion-glow-right {
-  syntax: "<color>";
-  inherits: false;
-  initial-value: black;
-}
-
 .video-viewport {
   container-type: size;
   opacity: 0;
@@ -301,10 +283,6 @@ onBeforeUnmount(() => element.value?.pause());
     rgb(0 0 0 / 0.24) 77%,
     transparent
   );
-  transition:
-    --companion-glow-left 650ms ease-in-out,
-    --companion-glow-center 650ms ease-in-out,
-    --companion-glow-right 650ms ease-in-out;
 }
 
 .video-ambient-top {
