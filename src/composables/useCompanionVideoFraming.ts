@@ -12,7 +12,6 @@ const SAMPLE_HEIGHT = 108;
 const CROP_EDGE_INSET = 0.5 / SAMPLE_HEIGHT;
 const AMBIENT_WIDTH = 32;
 const AMBIENT_HEIGHT = 24;
-const AMBIENT_INTERVAL_MS = 32;
 const INITIAL_SAMPLE_INTERVAL_MS = 140;
 const REVEAL_TIMEOUT_MS = 400;
 const SAMPLE_INTERVAL_MS = 650;
@@ -20,7 +19,7 @@ const RETRY_SAMPLE_INTERVAL_MS = 2_000;
 const RECENT_FRAME_LIMIT = 12;
 const DARK_EDGE = { left: "black", center: "black", right: "black" };
 
-/** 在可见视频上跟随画面更新氛围光，稀疏检测并固定取景。 */
+/** 只在视频可见时稀疏采样，确认后固定取景，避免画面随镜头明暗跳动。 */
 export const useCompanionVideoFraming = (
   element: Ref<HTMLVideoElement | null>,
   viewport: Ref<HTMLDivElement | null>,
@@ -72,12 +71,7 @@ export const useCompanionVideoFraming = (
   const needsFrameSamples = (): boolean =>
     !samplingFailed && (!framing.value || ambientVisible.value);
 
-  const sample = (
-    video: HTMLVideoElement,
-    mediaTime: number,
-    detectFraming: boolean,
-    updateAmbient: boolean,
-  ): void => {
+  const sample = (video: HTMLVideoElement, mediaTime: number): void => {
     if (
       !needsFrameSamples() ||
       video.seeking ||
@@ -87,13 +81,13 @@ export const useCompanionVideoFraming = (
     }
 
     const minMediaGap = readyToReveal.value ? 0.25 : 0.1;
+    const framingFinished = framing.value !== undefined;
     const checkFraming =
-      detectFraming &&
-      !framing.value &&
+      !framingFinished &&
       !recentFrames.some(({ time }) => Math.abs(time - mediaTime) < minMediaGap);
-    if (!checkFraming && !updateAmbient) return;
-    const sampleWidth = checkFraming ? SAMPLE_WIDTH : AMBIENT_WIDTH;
-    const sampleHeight = checkFraming ? SAMPLE_HEIGHT : AMBIENT_HEIGHT;
+    if (!checkFraming && !ambientVisible.value) return;
+    const sampleWidth = framingFinished ? AMBIENT_WIDTH : SAMPLE_WIDTH;
+    const sampleHeight = framingFinished ? AMBIENT_HEIGHT : SAMPLE_HEIGHT;
 
     if (context === undefined) {
       const canvas = document.createElement("canvas");
@@ -124,9 +118,10 @@ export const useCompanionVideoFraming = (
       return;
     }
 
+    const observation = checkFraming ? inspectVideoFraming(frame) : null;
     if (checkFraming) {
       if (recentFrames.length === RECENT_FRAME_LIMIT) recentFrames.shift();
-      recentFrames.push({ time: mediaTime, framing: inspectVideoFraming(frame) });
+      recentFrames.push({ time: mediaTime, framing: observation });
       framesChecked++;
       const confirmed = confirmVideoFraming(recentFrames, video.duration);
       if (confirmed) {
@@ -137,7 +132,7 @@ export const useCompanionVideoFraming = (
         readyToReveal.value = true;
       }
     }
-    if (updateAmbient && ambientVisible.value) {
+    if (ambientVisible.value && (framing.value || observation?.top === 0)) {
       const { top, bottom } = picture.value;
       edgeColors.value = sampleVideoEdgeColors(frame, top, bottom);
     }
@@ -146,10 +141,10 @@ export const useCompanionVideoFraming = (
 
   watch(
     [element, active, playing, ambientVisible],
-    ([video, onScreen, isPlaying, showAmbient], _, onCleanup) => {
+    ([video, onScreen, isPlaying], _, onCleanup) => {
       if (!video || !onScreen || !needsFrameSamples()) return;
       if (!isPlaying) {
-        const updatePausedFrame = () => sample(video, video.currentTime, true, showAmbient);
+        const updatePausedFrame = () => sample(video, video.currentTime);
         updatePausedFrame();
         video.addEventListener("seeked", updatePausedFrame);
         onCleanup(() => video.removeEventListener("seeked", updatePausedFrame));
@@ -158,51 +153,28 @@ export const useCompanionVideoFraming = (
 
       let timer: ReturnType<typeof setTimeout> | undefined;
       let frame: number | undefined;
-      let nextFramingSampleAt = 0;
-      let lastAmbientSampleAt = -Infinity;
       const scheduleSample = (): void => {
         if (!needsFrameSamples()) return;
-        if (readyToReveal.value && showAmbient) {
-          readFrame();
-        } else {
-          timer = setTimeout(readFrame, Math.max(0, nextFramingSampleAt - performance.now()));
-        }
-      };
-      const readSample = (now: number, mediaTime: number): void => {
-        const detectFraming = !framing.value && now >= nextFramingSampleAt;
-        const updateAmbient = showAmbient && now - lastAmbientSampleAt >= AMBIENT_INTERVAL_MS;
-        if (detectFraming || updateAmbient) {
-          sample(video, mediaTime, detectFraming, updateAmbient);
-          if (detectFraming) {
-            const interval =
-              framesChecked >= RECENT_FRAME_LIMIT ? RETRY_SAMPLE_INTERVAL_MS : SAMPLE_INTERVAL_MS;
-            nextFramingSampleAt =
-              now + (readyToReveal.value ? interval : INITIAL_SAMPLE_INTERVAL_MS);
-          }
-          if (updateAmbient) lastAmbientSampleAt = now;
-        }
-        scheduleSample();
+        const retryingFraming = !framing.value && framesChecked >= RECENT_FRAME_LIMIT;
+        const delay = retryingFraming ? RETRY_SAMPLE_INTERVAL_MS : SAMPLE_INTERVAL_MS;
+        timer = setTimeout(readFrame, readyToReveal.value ? delay : INITIAL_SAMPLE_INTERVAL_MS);
       };
       const readFrame = (): void => {
         if (!readyToReveal.value) {
           // 首帧尚未显示时直接读取已解码的画面，不等待合成器提交。
-          readSample(performance.now(), video.currentTime);
+          sample(video, video.currentTime);
+          scheduleSample();
           return;
         }
-        frame = video.requestVideoFrameCallback((now, { mediaTime }) => {
-          readSample(now, mediaTime);
+        frame = video.requestVideoFrameCallback((_, { mediaTime }) => {
+          sample(video, mediaTime);
+          scheduleSample();
         });
       };
-      const updateAfterSeek = () => {
-        sample(video, video.currentTime, false, true);
-        lastAmbientSampleAt = performance.now();
-      };
-      if (showAmbient) video.addEventListener("seeked", updateAfterSeek);
       readFrame();
       onCleanup(() => {
         clearTimeout(timer);
         if (frame !== undefined) video.cancelVideoFrameCallback(frame);
-        if (showAmbient) video.removeEventListener("seeked", updateAfterSeek);
       });
     },
     { flush: "post" },
