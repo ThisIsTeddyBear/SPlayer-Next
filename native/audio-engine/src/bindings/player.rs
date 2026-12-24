@@ -31,7 +31,9 @@ enum ReinitOutcome {
         source: Option<String>,
         was_playing: bool,
     },
-    OutputFailed { error: anyhow::Error },
+    OutputFailed {
+        error: anyhow::Error,
+    },
 }
 
 const LOAD_SUPERSEDED_REASON: &str = "[Cancelled] load was superseded by a newer load";
@@ -187,7 +189,6 @@ impl AudioPlayer {
         if let Some(take) = seek_take_opt {
             let SeekTake {
                 old_threads,
-                normalization_enabled,
                 normalization_gain,
                 has_replay_gain,
                 bit_perfect: _,
@@ -203,8 +204,15 @@ impl AudioPlayer {
                 tempo,
             } = take;
 
+            let inner = Arc::clone(&self.inner);
             let outcome: ReinitOutcome = tokio::task::spawn_blocking(move || {
                 let decoder_data = old_threads.join_aux().and_then(|h| h.join().ok());
+                if !inner.lock().is_load_token_current(token) {
+                    return ReinitOutcome::Reload {
+                        source: current_source,
+                        was_playing,
+                    };
+                }
 
                 let output = match audio_output::AudioOutput::new(
                     device_id.as_deref(),
@@ -224,7 +232,13 @@ impl AudioPlayer {
                         was_playing,
                     };
                 };
-                if !decoder_data.seek(position) {
+                let seek_ready = inner
+                    .lock()
+                    .prepare_decoder_seek(token, decoder_data.cancel_handle());
+                if !seek_ready
+                    || !decoder_data.seek(position)
+                    || !inner.lock().is_load_token_current(token)
+                {
                     return ReinitOutcome::Reload {
                         source: current_source,
                         was_playing,
@@ -242,17 +256,14 @@ impl AudioPlayer {
 
                 let shared = crate::shared::Shared::new(output.sample_rate(), output.channels());
                 shared.set_bit_perfect(output.is_bit_perfect());
-                shared.set_normalization_enabled(normalization_enabled);
                 shared.set_normalization_gain(normalization_gain);
                 shared.set_has_replay_gain(has_replay_gain);
-                equalizer
-                    .lock()
-                    .set_output_format(output.sample_rate(), output.channels());
-                equalizer.lock().reset_state();
-                tempo
-                    .lock()
-                    .set_output_format(output.sample_rate(), output.channels());
-                tempo.lock().reset();
+                if !inner.lock().register_pending_playback(token, &shared) {
+                    return ReinitOutcome::Reload {
+                        source: current_source,
+                        was_playing,
+                    };
+                }
                 let handle = match crate::decoder::resume_decode(
                     decoder_data,
                     std::sync::Arc::clone(&shared),
@@ -450,7 +461,6 @@ impl AudioPlayer {
             token,
             load_token,
             cover_dir,
-            normalization_enabled,
             device_id,
             output_generation,
             failure_callback,
@@ -467,7 +477,6 @@ impl AudioPlayer {
                 token,
                 player.load_token_handle(),
                 player.cover_cache_dir().map(String::from),
-                player.is_normalization_enabled(),
                 player.selected_device().map(String::from),
                 output_generation,
                 failure_callback,
@@ -478,6 +487,7 @@ impl AudioPlayer {
         };
 
         let source_for_decoder = source.clone();
+        let inner = Arc::clone(&self.inner);
 
         let result = tokio::task::spawn_blocking(move || {
             if let Some(h) = old_threads.join_aux() {
@@ -506,15 +516,9 @@ impl AudioPlayer {
             }
             let shared = Shared::new(output.sample_rate(), output.channels());
             shared.set_bit_perfect(output.is_bit_perfect());
-            shared.set_normalization_enabled(normalization_enabled);
-            equalizer
-                .lock()
-                .set_output_format(output.sample_rate(), output.channels());
-            equalizer.lock().reset_state();
-            tempo
-                .lock()
-                .set_output_format(output.sample_rate(), output.channels());
-            tempo.lock().reset();
+            if !inner.lock().register_pending_playback(token, &shared) {
+                anyhow::bail!(LOAD_SUPERSEDED_REASON);
+            }
             let (metadata, decode_handle, cancel) =
                 decoder::start_prepared_decode(prepared, Arc::clone(&shared), equalizer, tempo)?;
             Ok::<_, anyhow::Error>((metadata, decode_handle, shared, output, cancel))
@@ -632,7 +636,9 @@ impl AudioPlayer {
         use crate::shared::Shared;
 
         if !position.is_finite() || position < 0.0 {
-            return Err(Error::from_reason("Seek position must be a finite non-negative number"));
+            return Err(Error::from_reason(
+                "Seek position must be a finite non-negative number",
+            ));
         }
         debug!(position, "Seeking audio source");
 
@@ -646,7 +652,6 @@ impl AudioPlayer {
 
         let SeekTake {
             old_threads,
-            normalization_enabled,
             normalization_gain,
             has_replay_gain,
             bit_perfect,
@@ -662,6 +667,7 @@ impl AudioPlayer {
             tempo,
         } = take;
 
+        let inner = Arc::clone(&self.inner);
         let outcome: SeekOutcome = tokio::task::spawn_blocking(move || {
             let decoder_data = old_threads.join_aux().and_then(|h| h.join().ok());
             if load_token.load(std::sync::atomic::Ordering::Acquire) != token {
@@ -671,24 +677,22 @@ impl AudioPlayer {
                 Some(d) => d,
                 None => return SeekOutcome::Fallback,
             };
-            if !decoder_data.seek(position)
+            let seek_ready = inner
+                .lock()
+                .prepare_decoder_seek(token, decoder_data.cancel_handle());
+            if !seek_ready
+                || !decoder_data.seek(position)
                 || load_token.load(std::sync::atomic::Ordering::Acquire) != token
             {
                 return SeekOutcome::Fallback;
             }
             let shared = Shared::new(output_sample_rate, output_channels);
             shared.set_bit_perfect(bit_perfect);
-            shared.set_normalization_enabled(normalization_enabled);
             shared.set_normalization_gain(normalization_gain);
             shared.set_has_replay_gain(has_replay_gain);
-            equalizer
-                .lock()
-                .set_output_format(output_sample_rate, output_channels);
-            equalizer.lock().reset_state();
-            tempo
-                .lock()
-                .set_output_format(output_sample_rate, output_channels);
-            tempo.lock().reset();
+            if !inner.lock().register_pending_playback(token, &shared) {
+                return SeekOutcome::Fallback;
+            }
             let handle =
                 match decoder::resume_decode(decoder_data, Arc::clone(&shared), equalizer, tempo) {
                     Ok(handle) => handle,
@@ -732,7 +736,9 @@ impl AudioPlayer {
                     }
                     Ok(())
                 } else {
-                    Err(Error::from_reason("Seek failed and there is no current source"))
+                    Err(Error::from_reason(
+                        "Seek failed and there is no current source",
+                    ))
                 }
             }
         }
@@ -917,7 +923,9 @@ impl AudioPlayer {
         #[cfg(not(target_os = "windows"))]
         {
             if enabled {
-                return Err(Error::from_reason("WASAPI exclusive audio is supported on Windows only"));
+                return Err(Error::from_reason(
+                    "WASAPI exclusive audio is supported on Windows only",
+                ));
             }
             return Ok(());
         }

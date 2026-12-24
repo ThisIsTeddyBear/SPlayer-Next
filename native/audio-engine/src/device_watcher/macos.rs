@@ -57,9 +57,8 @@ unsafe extern "C-unwind" fn property_changed(
         .ok()
         .and_then(|callbacks| callbacks.get(&context_id).cloned());
     if let Some(sender) = sender {
-        let addresses = unsafe {
-            std::slice::from_raw_parts(addresses.as_ptr(), address_count as usize)
-        };
+        let addresses =
+            unsafe { std::slice::from_raw_parts(addresses.as_ptr(), address_count as usize) };
         let default_changed = addresses
             .iter()
             .any(|address| address.mSelector == kAudioHardwarePropertyDefaultOutputDevice);
@@ -86,7 +85,9 @@ fn register_property(
         )
     };
     if status != kAudioHardwareNoError {
-        return Err(anyhow!("Failed to register CoreAudio property listener: {status}"));
+        return Err(anyhow!(
+            "Failed to register CoreAudio property listener: {status}"
+        ));
     }
     Ok(PropertyRegistration { object_id, address })
 }
@@ -122,7 +123,9 @@ fn audio_device_ids() -> Result<Vec<AudioDeviceID>> {
         )
     };
     if status != kAudioHardwareNoError {
-        return Err(anyhow!("Failed to read CoreAudio device list size: {status}"));
+        return Err(anyhow!(
+            "Failed to read CoreAudio device list size: {status}"
+        ));
     }
 
     let device_count = data_size as usize / mem::size_of::<AudioDeviceID>();
@@ -326,7 +329,9 @@ impl PlatformBackend for Backend {
             }
             Err(error) => {
                 let _ = thread.join();
-                Err(anyhow!("CoreAudio device watcher thread exited unexpectedly: {error}"))
+                Err(anyhow!(
+                    "CoreAudio device watcher thread exited unexpectedly: {error}"
+                ))
             }
         }
     }

@@ -169,7 +169,9 @@ impl PlatformBackend for Backend {
                     tracing::warn!(error = %error, "PipeWire device watcher exited");
                 }
             })
-            .map_err(|error| anyhow!("Failed to start the PipeWire device watcher thread: {error}"))?;
+            .map_err(|error| {
+                anyhow!("Failed to start the PipeWire device watcher thread: {error}")
+            })?;
 
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -182,7 +184,9 @@ impl PlatformBackend for Backend {
             }
             Err(error) => {
                 let _ = thread.join();
-                Err(anyhow!("PipeWire device watcher thread exited unexpectedly: {error}"))
+                Err(anyhow!(
+                    "PipeWire device watcher thread exited unexpectedly: {error}"
+                ))
             }
         }
     }

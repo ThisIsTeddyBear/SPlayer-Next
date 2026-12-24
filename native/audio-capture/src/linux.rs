@@ -67,7 +67,9 @@ impl CaptureBackend for LinuxBackend {
             .ok_or_else(|| BackendError::CaptureFailed("创建连接上下文失败".into()))?;
         context
             .connect(None, ContextFlagSet::NOFLAGS, None)
-            .map_err(|e| BackendError::CaptureFailed(format!("Failed to connect to PulseAudio: {e}")))?;
+            .map_err(|e| {
+                BackendError::CaptureFailed(format!("Failed to connect to PulseAudio: {e}"))
+            })?;
         wait_context_ready(&mut mainloop, &mut context)?;
 
         let device: Option<String> = match self.source {
@@ -91,7 +93,9 @@ impl CaptureBackend for LinuxBackend {
         };
         stream
             .connect_record(device.as_deref(), Some(&attr), StreamFlagSet::NOFLAGS)
-            .map_err(|e| BackendError::CaptureFailed(format!("Failed to connect the capture source: {e}")))?;
+            .map_err(|e| {
+                BackendError::CaptureFailed(format!("Failed to connect the capture source: {e}"))
+            })?;
         wait_stream_ready(&mut mainloop, &stream)?;
 
         let deadline = Instant::now() + Duration::from_millis(self.duration_ms as u64);
@@ -154,7 +158,7 @@ pub fn open_backend(
     Ok(Arc::new(LinuxBackend {
         source: config.source,
         cancelled,
-        duration_ms: config.duration_ms.clamp(3_000, 12_000),
+        duration_ms: config.duration_ms,
     }))
 }
 
@@ -162,7 +166,9 @@ pub fn open_backend(
 fn pump(mainloop: &mut Mainloop) -> Result<(), BackendError> {
     mainloop
         .prepare(Some(MicroSeconds(POLL_TIMEOUT_US)))
-        .map_err(|e| BackendError::CaptureFailed(format!("Failed to prepare the main loop: {e}")))?;
+        .map_err(|e| {
+            BackendError::CaptureFailed(format!("Failed to prepare the main loop: {e}"))
+        })?;
     mainloop
         .poll()
         .map_err(|e| BackendError::CaptureFailed(format!("Main loop polling failed: {e}")))?;

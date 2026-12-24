@@ -37,7 +37,6 @@ impl OldThreads {
 
 pub struct SeekTake {
     pub old_threads: OldThreads,
-    pub normalization_enabled: bool,
     pub normalization_gain: f32,
     pub has_replay_gain: bool,
     pub bit_perfect: bool,
@@ -64,6 +63,7 @@ pub struct LoadedPlayback {
 impl InnerPlayer {
     pub fn take_for_async_load(&mut self, handle: HttpCancelHandle) -> (OldThreads, u64) {
         let token = self.load_token.fetch_add(1, Ordering::AcqRel) + 1;
+        self.stop_pending_playback();
         if let Some(previous) = self.pending_load_handle.replace(handle) {
             previous.cancel();
         }
@@ -115,6 +115,27 @@ impl InnerPlayer {
         Arc::clone(&self.load_token)
     }
 
+    pub fn prepare_decoder_seek(&self, token: u64, cancel: Option<HttpCancelHandle>) -> bool {
+        if !self.is_load_token_current(token) {
+            return false;
+        }
+        // 与 stop/load 共用播放器锁，过期 seek 不能重置已取消的 HTTP 音源。
+        if let Some(handle) = cancel {
+            handle.reset();
+        }
+        true
+    }
+
+    pub fn register_pending_playback(&mut self, token: u64, shared: &Arc<Shared>) -> bool {
+        if !self.is_load_token_current(token) {
+            return false;
+        }
+        // 解码器在提交之前已运行，必须让后续操作也能取消其 DSP 和启动缓冲等待。
+        shared.set_normalization_enabled(self.normalization_enabled);
+        self.pending_shared = Some(Arc::clone(shared));
+        true
+    }
+
     pub fn equalizer_handle(&self) -> Arc<Mutex<Equalizer>> {
         Arc::clone(&self.equalizer)
     }
@@ -129,6 +150,7 @@ impl InnerPlayer {
 
         let recovery_position = self.position();
         let token = self.load_token.fetch_add(1, Ordering::AcqRel) + 1;
+        self.stop_pending_playback();
 
         if let Some(flag) = self.fade_cancel.take() {
             flag.store(true, Ordering::Relaxed);
@@ -154,17 +176,16 @@ impl InnerPlayer {
             fade_handle: self.fade_handle.take(),
         };
 
-        let (norm_enabled, norm_gain, has_replay_gain, bit_perfect) = match self.shared.take() {
+        let (norm_gain, has_replay_gain, bit_perfect) = match self.shared.take() {
             Some(s) => {
                 s.drain_buffer();
                 (
-                    s.is_normalization_enabled(),
                     s.normalization_gain(),
                     s.has_replay_gain(),
                     s.is_bit_perfect(),
                 )
             }
-            None => (self.normalization_enabled, 1.0, false, false),
+            None => (1.0, false, false),
         };
 
         // 重建输出失败时旧的 Shared 已被移除，保留当前位置供回退设备重新加载。
@@ -173,7 +194,6 @@ impl InnerPlayer {
 
         Some(SeekTake {
             old_threads,
-            normalization_enabled: norm_enabled,
             normalization_gain: norm_gain,
             has_replay_gain,
             bit_perfect,
@@ -204,6 +224,7 @@ impl InnerPlayer {
             drop(handle);
             return Ok(false);
         }
+        self.pending_shared = None;
 
         if let Some(out) = output {
             self.output = Some(out);
@@ -271,6 +292,7 @@ impl InnerPlayer {
             return Ok(None);
         }
 
+        self.pending_shared = None;
         self.pending_load_handle = cancel;
         self.output = Some(output);
 

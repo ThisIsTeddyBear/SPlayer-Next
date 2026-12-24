@@ -50,7 +50,8 @@ const SYNC_CONVERGE_RATE = 0.2;
 export const getCurrentTime = (): number => {
   if (!playing || seeking) return currentTimeMs;
   const elapsed = performance.now() - lastSyncAt;
-  return Math.min(currentTimeMs + elapsed * speed, totalDurationMs);
+  const position = currentTimeMs + elapsed * speed;
+  return totalDurationMs > 0 ? Math.min(position, totalDurationMs) : position;
 };
 
 /** 获取总时长（毫秒） */

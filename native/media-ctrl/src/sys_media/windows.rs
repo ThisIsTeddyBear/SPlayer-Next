@@ -22,6 +22,9 @@ use crate::model::{
     PlaybackStatus as AppPlaybackStatus, RepeatMode, TimelineParam,
 };
 
+mod queue;
+use queue::{CoverRequest, Update, UpdateQueue};
+
 const HNS_PER_MS: f64 = 10_000.0;
 
 static TOKIO_RT: LazyLock<Runtime> = LazyLock::new(|| {
@@ -50,6 +53,7 @@ struct SmtcContext {
     callback: Option<Arc<MediaThreadsafeFunction>>,
     /// 封面更新代数，每次 update_metadata 递增，旧任务发现代数过期后自行放弃
     cover_generation: u64,
+    update_generation: u64,
     is_enabled: bool,
     has_metadata: bool,
 }
@@ -80,6 +84,7 @@ impl Drop for SmtcContext {
 }
 
 static CTX: LazyLock<Mutex<Option<SmtcContext>>> = LazyLock::new(|| Mutex::new(None));
+static UPDATES: LazyLock<Mutex<UpdateQueue>> = LazyLock::new(|| Mutex::new(UpdateQueue::default()));
 
 fn dispatch(event: MediaEvent) {
     let cb: Option<Arc<MediaThreadsafeFunction>> = CTX
@@ -106,8 +111,7 @@ where
     }
 }
 
-async fn make_cover_stream(data: Option<Vec<u8>>) -> Option<RandomAccessStreamReference> {
-    let bytes = data?;
+async fn make_cover_stream(bytes: Vec<u8>) -> Option<RandomAccessStreamReference> {
     let r: windows::core::Result<RandomAccessStreamReference> = (async {
         let stream = InMemoryRandomAccessStream::new()?;
         let writer = DataWriter::CreateDataWriter(&stream)?;
@@ -138,6 +142,122 @@ fn update_display(
     updater.SetThumbnail(thumb)?;
     updater.Update()?;
     Ok(())
+}
+
+fn reset_update_queue(enabled: bool) -> u64 {
+    UPDATES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .reset(enabled)
+}
+
+fn enqueue_update(update: Update) {
+    let start_worker = UPDATES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(update);
+    if start_worker {
+        TOKIO_RT.spawn(async {
+            loop {
+                let next = UPDATES
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .pop();
+                let Some((generation, update)) = next else {
+                    break;
+                };
+                let _ = with_ctx(|ctx| {
+                    if ctx.is_enabled && ctx.update_generation == generation {
+                        apply_update(ctx, update)?;
+                    }
+                    Ok(())
+                });
+            }
+        });
+    }
+}
+
+fn apply_update(ctx: &mut SmtcContext, update: Update) -> Result<()> {
+    match update {
+        Update::Metadata(payload) => {
+            ctx.cover_generation = ctx.cover_generation.wrapping_add(1);
+            update_display(
+                ctx,
+                &payload.title,
+                &payload.artist_text(),
+                &payload.album,
+                None,
+            )?;
+            ctx.has_metadata = true;
+            let request = payload.cover_data.map(|data| CoverRequest {
+                generation: ctx.update_generation,
+                cover_generation: ctx.cover_generation,
+                data,
+            });
+            queue_cover(request);
+        }
+        Update::PlaybackStatus(payload) => {
+            let status = match payload.status {
+                AppPlaybackStatus::Playing => MediaPlaybackStatus::Playing,
+                AppPlaybackStatus::Paused => MediaPlaybackStatus::Paused,
+            };
+            ctx.smtc()?.SetPlaybackStatus(status)?;
+        }
+        Update::Rate(rate) => ctx.smtc()?.SetPlaybackRate(rate)?,
+        Update::Timeline(payload) => {
+            let props = SystemMediaTransportControlsTimelineProperties::new()?;
+            props.SetStartTime(TimeSpan { Duration: 0 })?;
+            props.SetPosition(TimeSpan {
+                Duration: (payload.current_ms * HNS_PER_MS) as i64,
+            })?;
+            props.SetEndTime(TimeSpan {
+                Duration: (payload.total_ms * HNS_PER_MS) as i64,
+            })?;
+            ctx.smtc()?.UpdateTimelineProperties(&props)?;
+        }
+        Update::PlayMode(payload) => {
+            let smtc = ctx.smtc()?;
+            smtc.SetShuffleEnabled(payload.shuffle)?;
+            let mode = match payload.repeat {
+                RepeatMode::Track => MediaPlaybackAutoRepeatMode::Track,
+                RepeatMode::List => MediaPlaybackAutoRepeatMode::List,
+                RepeatMode::None => MediaPlaybackAutoRepeatMode::None,
+            };
+            smtc.SetAutoRepeatMode(mode)?;
+        }
+    }
+    Ok(())
+}
+
+fn queue_cover(request: Option<CoverRequest>) {
+    let start_worker = UPDATES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .request_cover(request);
+    if start_worker {
+        TOKIO_RT.spawn(async {
+            loop {
+                let next = UPDATES
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .pop_cover();
+                let Some(request) = next else { break };
+                // WinRT 封面流正常完成后才释放，旧任务的结果由代数检查丢弃。
+                let thumb = make_cover_stream(request.data).await;
+                let _ = with_ctx(|ctx| {
+                    if ctx.is_enabled
+                        && ctx.update_generation == request.generation
+                        && ctx.cover_generation == request.cover_generation
+                    {
+                        let updater = ctx.smtc()?.DisplayUpdater()?;
+                        updater.SetThumbnail(thumb.as_ref())?;
+                        updater.Update()?;
+                    }
+                    Ok(())
+                });
+            }
+        });
+    }
 }
 
 pub struct WindowsImpl;
@@ -222,7 +342,7 @@ impl SystemMediaControls for WindowsImpl {
             },
         ))?;
 
-        let context = SmtcContext {
+        let mut context = SmtcContext {
             player,
             tokens: SmtcTokens {
                 button_pressed,
@@ -233,20 +353,27 @@ impl SystemMediaControls for WindowsImpl {
             },
             callback: None,
             cover_generation: 0,
+            update_generation: 0,
             is_enabled: false,
             has_metadata: false,
         };
 
         if let Ok(mut g) = CTX.lock() {
-            *g = Some(context);
+            context.update_generation = reset_update_queue(false);
+            let previous = g.replace(context);
+            drop(g);
+            drop(previous);
         }
         Ok(())
     }
 
     fn enable(&self) -> Result<()> {
         with_ctx(|ctx| {
-            ctx.is_enabled = true;
             ctx.smtc()?.SetIsEnabled(true)?;
+            if !ctx.is_enabled {
+                ctx.is_enabled = true;
+                ctx.update_generation = reset_update_queue(true);
+            }
             if !ctx.has_metadata {
                 update_display(ctx, "SPlayer Next", "", "", None)?;
                 ctx.has_metadata = true;
@@ -258,13 +385,17 @@ impl SystemMediaControls for WindowsImpl {
     fn disable(&self) -> Result<()> {
         with_ctx(|ctx| {
             ctx.is_enabled = false;
+            ctx.update_generation = reset_update_queue(false);
             Ok(ctx.smtc()?.SetIsEnabled(false)?)
         })
     }
 
     fn shutdown(&self) -> Result<()> {
         if let Ok(mut g) = CTX.lock() {
-            *g = None;
+            reset_update_queue(false);
+            let previous = g.take();
+            drop(g);
+            drop(previous);
         }
         Ok(())
     }
@@ -279,107 +410,24 @@ impl SystemMediaControls for WindowsImpl {
     }
 
     fn update_metadata(&self, payload: MetadataPayload) {
-        let Ok(mut guard) = CTX.lock() else { return };
-        let Some(ctx) = guard.as_mut() else { return };
-        if !ctx.is_enabled {
-            return;
-        }
-
-        // 递增代数，旧的异步任务发现代数过期后自行放弃，
-        // 不使用 abort() 以避免 WinRT InMemoryRandomAccessStream 得不到正确 Close
-        ctx.cover_generation += 1;
-        let generation = ctx.cover_generation;
-
-        let title = payload.title.clone();
-        let artist = payload.artist_text();
-        let album = payload.album.clone();
-        let cover_data = payload.cover_data;
-        if update_display(ctx, &title, &artist, &album, None).is_err() {
-            return;
-        }
-        ctx.has_metadata = true;
-        if cover_data.is_none() {
-            return;
-        }
-
-        TOKIO_RT.spawn(async move {
-            // 异步创建封面流（WinRT 资源在 await 完成后正常释放）
-            let thumb = make_cover_stream(cover_data).await;
-            let _ = with_ctx(|inner| {
-                // 代数过期说明有更新的 update_metadata 已发起，放弃本次更新
-                if inner.cover_generation != generation || !inner.is_enabled {
-                    return Ok(());
-                }
-                update_display(inner, &title, &artist, &album, thumb.as_ref())
-            });
-        });
+        enqueue_update(Update::Metadata(payload));
     }
 
     fn update_playback_status(&self, payload: PlayStateParam) {
-        let status = match payload.status {
-            AppPlaybackStatus::Playing => MediaPlaybackStatus::Playing,
-            AppPlaybackStatus::Paused => MediaPlaybackStatus::Paused,
-        };
-        TOKIO_RT.spawn(async move {
-            let _ = with_ctx(|ctx| {
-                if ctx.is_enabled {
-                    ctx.smtc()?.SetPlaybackStatus(status)?;
-                }
-                Ok(())
-            });
-        });
+        enqueue_update(Update::PlaybackStatus(payload));
     }
 
     fn update_playback_rate(&self, rate: f64) {
-        TOKIO_RT.spawn(async move {
-            let _ = with_ctx(|ctx| {
-                if ctx.is_enabled {
-                    ctx.smtc()?.SetPlaybackRate(rate)?;
-                }
-                Ok(())
-            });
-        });
+        enqueue_update(Update::Rate(rate));
     }
 
     fn update_volume(&self, _volume: f64) {}
 
     fn update_timeline(&self, payload: TimelineParam) {
-        TOKIO_RT.spawn(async move {
-            let _ = (|| -> Result<()> {
-                let props = SystemMediaTransportControlsTimelineProperties::new()?;
-                props.SetStartTime(TimeSpan { Duration: 0 })?;
-                props.SetPosition(TimeSpan {
-                    Duration: (payload.current_ms * HNS_PER_MS) as i64,
-                })?;
-                props.SetEndTime(TimeSpan {
-                    Duration: (payload.total_ms * HNS_PER_MS) as i64,
-                })?;
-                with_ctx(|ctx| {
-                    if ctx.is_enabled {
-                        ctx.smtc()?.UpdateTimelineProperties(&props)?;
-                    }
-                    Ok(())
-                })
-            })();
-        });
+        enqueue_update(Update::Timeline(payload));
     }
 
     fn update_play_mode(&self, payload: PlayModeParam) {
-        TOKIO_RT.spawn(async move {
-            let _ = with_ctx(|ctx| {
-                if !ctx.is_enabled {
-                    return Ok(());
-                }
-                let smtc = ctx.smtc()?;
-                smtc.SetShuffleEnabled(payload.shuffle)?;
-                let mode = match payload.repeat {
-                    RepeatMode::Track => MediaPlaybackAutoRepeatMode::Track,
-                    RepeatMode::List => MediaPlaybackAutoRepeatMode::List,
-                    RepeatMode::None => MediaPlaybackAutoRepeatMode::None,
-                };
-                smtc.SetAutoRepeatMode(mode)?;
-                Ok(())
-            });
-        });
+        enqueue_update(Update::PlayMode(payload));
     }
 }

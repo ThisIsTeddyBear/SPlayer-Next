@@ -145,14 +145,23 @@ fn worker_loop(rx: &Receiver<TaskbarCommand>, tsfn: &LayoutTsfn) {
                     do_reinit(&mut strategy, last_hwnd);
                 }
 
-                if !run_update_with_retry(&mut strategy, final_width, tsfn, rx) {
+                if !run_update_with_retry(&mut strategy, &mut last_hwnd, &mut last_width, tsfn, rx)
+                {
                     break;
                 }
             }
 
             TaskbarCommand::Reinit => {
                 do_reinit(&mut strategy, last_hwnd);
-                if last_width > 0 && !run_update_with_retry(&mut strategy, last_width, tsfn, rx) {
+                if last_width > 0
+                    && !run_update_with_retry(
+                        &mut strategy,
+                        &mut last_hwnd,
+                        &mut last_width,
+                        tsfn,
+                        rx,
+                    )
+                {
                     break;
                 }
             }
@@ -189,27 +198,26 @@ fn do_reinit(strategy: &mut Option<Box<dyn TaskbarStrategy>>, last_hwnd: Option<
 /// 返回 false 表示接收到 Stop，上层应退出 worker_loop
 fn run_update_with_retry(
     strategy: &mut Option<Box<dyn TaskbarStrategy>>,
-    initial_width: i32,
+    last_hwnd: &mut Option<usize>,
+    last_width: &mut i32,
     tsfn: &LayoutTsfn,
     rx: &Receiver<TaskbarCommand>,
 ) -> bool {
     const DELAYS_MS: &[u64] = &[0, 50, 150, 300, 600];
-    let mut current_width = initial_width;
-
     for &delay_ms in DELAYS_MS {
         if delay_ms > 0 {
             match rx.recv_timeout(Duration::from_millis(delay_ms)) {
-                Ok(TaskbarCommand::Update { width }) => current_width = width,
+                Ok(TaskbarCommand::Update { width }) => *last_width = width,
                 Ok(TaskbarCommand::Embed { hwnd_ptr }) => {
-                    if let Some(hwnd) = take_valid_hwnd(hwnd_ptr)
-                        && let Some(s) = strategy.as_ref()
-                    {
-                        s.embed_window(hwnd);
+                    if let Some(hwnd) = take_valid_hwnd(hwnd_ptr) {
+                        *last_hwnd = Some(hwnd_ptr);
+                        if let Some(s) = strategy.as_ref() {
+                            s.embed_window(hwnd);
+                        }
                     }
                 }
                 Ok(TaskbarCommand::Reinit) => {
-                    // 重试期间 explorer 重启，策略彻底重建，退出本轮重试由外层走新一轮
-                    return true;
+                    do_reinit(strategy, *last_hwnd);
                 }
                 Ok(TaskbarCommand::Stop) => return false,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -219,7 +227,7 @@ fn run_update_with_retry(
 
         if let Some(s) = strategy.as_mut() {
             let params = LayoutParams {
-                lyric_width: current_width,
+                lyric_width: *last_width,
             };
             if let Some(layout) = s.update_layout(params) {
                 let js_layout: JsTaskbarLayout = layout.into();

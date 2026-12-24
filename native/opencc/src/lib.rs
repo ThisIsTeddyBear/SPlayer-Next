@@ -1,8 +1,8 @@
 //! OpenCC 中文简繁转换原生模块（基于 ferrous-opencc）
 //! 通过 NAPI-RS 暴露给 Node.js，作为 Electron 主进程的原生模块。
 
-use ferrous_opencc::config::BuiltinConfig;
 use ferrous_opencc::OpenCC;
+use ferrous_opencc::config::BuiltinConfig;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::collections::HashMap;
@@ -48,8 +48,9 @@ where
         .map_err(|e| Error::from_reason(format!("Could not acquire the OpenCC cache lock: {e}")))?;
 
     if !cache.contains_key(config_key) {
-        let instance = OpenCC::from_config(builtin)
-            .map_err(|e| Error::from_reason(format!("Failed to initialize OpenCC ({builtin:?}): {e}")))?;
+        let instance = OpenCC::from_config(builtin).map_err(|e| {
+            Error::from_reason(format!("Failed to initialize OpenCC ({builtin:?}): {e}"))
+        })?;
         cache.insert(config_key.to_string(), instance);
     }
 
@@ -79,9 +80,7 @@ pub fn convert(text: String, config: String) -> Result<String> {
         )
     })?;
 
-    with_opencc(&normalized_config, builtin, |opencc| {
-        opencc.convert(&text)
-    })
+    with_opencc(&normalized_config, builtin, |opencc| opencc.convert(&text))
 }
 
 /// 批量转换文本列表

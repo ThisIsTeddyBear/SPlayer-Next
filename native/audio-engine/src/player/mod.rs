@@ -67,6 +67,7 @@ pub struct InnerPlayer {
     original_channels: u16,
     original_bits_per_sample: u32,
     pending_load_handle: Option<HttpCancelHandle>,
+    pending_shared: Option<Arc<Shared>>,
     exclusive_restore: Option<ProcessingState>,
 }
 
@@ -169,6 +170,7 @@ impl InnerPlayer {
             original_channels: decoder::DEFAULT_OUTPUT_CHANNELS,
             original_bits_per_sample: 24,
             pending_load_handle: None,
+            pending_shared: None,
             exclusive_restore: None,
         })
     }
@@ -208,10 +210,7 @@ impl InnerPlayer {
             if let Some(playback) = &self.playback {
                 playback.set_volume(1.0);
             }
-            self.normalization_enabled = false;
-            if let Some(shared) = &self.shared {
-                shared.set_normalization_enabled(false);
-            }
+            self.set_normalization_enabled(false);
             self.equalizer.lock().set_enabled(false);
             self.equalizer.lock().reset_state();
             let mut tempo = self.tempo.lock();
@@ -222,10 +221,7 @@ impl InnerPlayer {
         } else if let Some(state) = self.exclusive_restore.take() {
             self.target_volume = state.volume;
             self.fade_duration_ms = state.fade_duration_ms;
-            self.normalization_enabled = state.normalization_enabled;
-            if let Some(shared) = &self.shared {
-                shared.set_normalization_enabled(state.normalization_enabled);
-            }
+            self.set_normalization_enabled(state.normalization_enabled);
             let mut equalizer = self.equalizer.lock();
             equalizer.set_enabled(state.equalizer_enabled);
             equalizer.reset_state();
@@ -277,10 +273,6 @@ impl InnerPlayer {
 
     pub fn cover_cache_dir(&self) -> Option<&str> {
         self.cover_cache_dir.as_deref()
-    }
-
-    pub fn is_normalization_enabled(&self) -> bool {
-        self.normalization_enabled
     }
 
     pub fn current_source(&self) -> Option<&str> {
@@ -402,6 +394,7 @@ impl InnerPlayer {
     }
 
     fn stop_internal(&mut self) {
+        self.stop_pending_playback();
         self.cancel_fade();
         self.stop_position_timer();
         self.stop_fft_timer();
@@ -420,6 +413,12 @@ impl InnerPlayer {
         self.shared = None;
         self.cover_raw = None;
         self.seek_base = 0.0;
+    }
+
+    fn stop_pending_playback(&mut self) {
+        if let Some(shared) = self.pending_shared.take() {
+            shared.stop();
+        }
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -491,15 +490,12 @@ impl InnerPlayer {
     }
 
     pub fn set_normalization_enabled(&mut self, enabled: bool) {
-        if self.exclusive_audio {
-            self.normalization_enabled = false;
-            if let Some(shared) = &self.shared {
-                shared.set_normalization_enabled(false);
-            }
-            return;
-        }
+        let enabled = enabled && !self.exclusive_audio;
         self.normalization_enabled = enabled;
-        if let Some(ref shared) = self.shared {
+        for shared in [self.shared.as_ref(), self.pending_shared.as_ref()]
+            .into_iter()
+            .flatten()
+        {
             shared.set_normalization_enabled(enabled);
         }
     }
@@ -596,10 +592,86 @@ impl InnerPlayer {
     }
 }
 
+impl Drop for InnerPlayer {
+    fn drop(&mut self) {
+        self.load_token.fetch_add(1, Ordering::AcqRel);
+        self.output_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(handle) = self.pending_load_handle.take() {
+            handle.cancel();
+        }
+        self.stop_internal();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn dropping_player_stops_shared_playback() {
+        let shared = Shared::new(48_000, 2);
+        let mut player = InnerPlayer::new().unwrap();
+        player.shared = Some(Arc::clone(&shared));
+
+        drop(player);
+
+        assert!(shared.is_stopping());
+    }
+
+    #[test]
+    fn superseded_seek_cannot_reset_the_cancel_handle() {
+        let mut player = InnerPlayer::new().unwrap();
+        let handle = HttpCancelHandle::new();
+        let (_, token) = player.take_for_async_load(handle.clone());
+        assert!(player.prepare_decoder_seek(token, Some(handle.clone())));
+
+        player.stop();
+        assert!(!player.prepare_decoder_seek(token, Some(handle)));
+    }
+
+    #[test]
+    fn superseded_pending_playback_is_stopped_before_the_next_dsp_setup() {
+        let mut player = InnerPlayer::new().unwrap();
+        let (_, first_token) = player.take_for_async_load(HttpCancelHandle::new());
+        let first = Shared::new(44_100, 2);
+        assert!(player.register_pending_playback(first_token, &first));
+
+        let (_, second_token) = player.take_for_async_load(HttpCancelHandle::new());
+        let second = Shared::new(48_000, 2);
+        assert!(first.is_stopping());
+        assert!(!player.register_pending_playback(first_token, &first));
+        assert!(player.register_pending_playback(second_token, &second));
+        player.set_normalization_enabled(true);
+        assert!(second.is_normalization_enabled());
+
+        player.stop();
+        assert!(second.is_stopping());
+        assert!(player.pending_shared.is_none());
+    }
+
+    #[test]
+    fn fft_timer_exits_after_natural_completion() {
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let shared = Shared::new(48_000, 2);
+        let mut player = InnerPlayer::new().unwrap();
+        player.shared = Some(Arc::clone(&shared));
+        player.set_event_callback(Arc::new(|_| {}));
+        player.set_fft_enabled(true);
+        player.start_fft_timer();
+
+        shared.mark_all_consumed();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !player.fft_timer_handle.as_ref().unwrap().is_finished() && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let finished = player.fft_timer_handle.as_ref().unwrap().is_finished();
+        player.stop_fft_timer();
+        assert!(finished);
+    }
 
     #[test]
     fn decode_failure_mid_stream_emits_source_error() {

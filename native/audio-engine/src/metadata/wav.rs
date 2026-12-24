@@ -74,7 +74,10 @@ impl<R: Seek> Seek for RiffReader<R> {
         }
         .filter(|position| *position <= self.limit)
         .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Seek outside WAV RIFF boundary")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Seek outside WAV RIFF boundary",
+            )
         })?;
         self.inner.seek(SeekFrom::Start(position))?;
         self.position = position;
@@ -151,12 +154,16 @@ pub(super) fn write(source: &Path, destination: &Path, tag: &Tag) -> Result<()> 
                 }
                 has_audio |= &chunk[..4] == b"data";
                 input.seek(SeekFrom::Start(start))?;
-                let copied = io::copy(&mut Read::by_ref(&mut input).take(end - start), &mut output)?;
+                let copied =
+                    io::copy(&mut Read::by_ref(&mut input).take(end - start), &mut output)?;
                 ensure!(copied == end - start, "Truncated WAV chunk");
             }
         }
     }
-    ensure!(has_format && has_audio, "WAV is missing format or audio data");
+    ensure!(
+        has_format && has_audio,
+        "WAV is missing format or audio data"
+    );
 
     // INFO 读取器和 ID3 读取器均能看到一致的标题等字段。
     let mut info = Tag::new(TagType::RiffInfo);
@@ -251,7 +258,10 @@ pub(super) fn write(source: &Path, destination: &Path, tag: &Tag) -> Result<()> 
     let riff_size = u32::try_from(output_end - 8).context("Edited WAV exceeds RIFF size limit")?;
     // RIFF 边界以外的数据也保留，不把附加内容算入 RIFF 长度。
     let copied = io::copy(&mut input.inner, &mut output)?;
-    ensure!(copied == file_len - riff_end, "WAV changed during tag editing");
+    ensure!(
+        copied == file_len - riff_end,
+        "WAV changed during tag editing"
+    );
     output.seek(SeekFrom::Start(4))?;
     output.write_all(&riff_size.to_le_bytes())?;
     Ok(())

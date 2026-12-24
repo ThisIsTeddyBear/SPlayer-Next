@@ -107,7 +107,8 @@ impl Comments {
                 .any(|key| Self::key(entry).eq_ignore_ascii_case(key.as_bytes()))
         });
         if !value.is_empty() {
-            self.entries.push(format!("{}={value}", keys[0]).into_bytes());
+            self.entries
+                .push(format!("{}={value}", keys[0]).into_bytes());
         }
     }
 
@@ -231,8 +232,7 @@ impl Layout {
             file.rewind()?;
             file.read_exact(&mut header)?;
             ensure!(
-                (2..=4).contains(&header[3])
-                    && header[6..].iter().all(|byte| byte & 0x80 == 0),
+                (2..=4).contains(&header[3]) && header[6..].iter().all(|byte| byte & 0x80 == 0),
                 "Invalid leading ID3 header"
             );
             marker = 10
@@ -242,7 +242,10 @@ impl Layout {
             if header[3] == 4 && header[5] & 0x10 != 0 {
                 marker += 10;
             }
-            ensure!(marker + 4 <= length, "Leading ID3 tag exceeds file boundary");
+            ensure!(
+                marker + 4 <= length,
+                "Leading ID3 tag exceeds file boundary"
+            );
             file.seek(SeekFrom::Start(marker))?;
             file.read_exact(&mut signature)?;
         }
@@ -256,7 +259,10 @@ impl Layout {
             file.read_exact(&mut header)?;
             let kind = header[0] & 0x7f;
             let mut size = u64::from(u32::from_be_bytes([0, header[1], header[2], header[3]]));
-            ensure!(kind != 127 && start + 4 + size <= length, "Invalid FLAC metadata block");
+            ensure!(
+                kind != 127 && start + 4 + size <= length,
+                "Invalid FLAC metadata block"
+            );
             if blocks.is_empty() {
                 ensure!(
                     kind == 0 && size == 34,
@@ -431,10 +437,16 @@ fn validate_audio_start(file: &mut File) -> Result<()> {
     file.read_exact(&mut byte)?;
     bytes.push(byte[0]);
     let count = byte[0].leading_ones();
-    ensure!(count == 0 || (2..=7).contains(&count), "Invalid FLAC frame number");
+    ensure!(
+        count == 0 || (2..=7).contains(&count),
+        "Invalid FLAC frame number"
+    );
     for _ in 1..count {
         file.read_exact(&mut byte)?;
-        ensure!(byte[0] & 0xc0 == 0x80, "Invalid FLAC frame number continuation");
+        ensure!(
+            byte[0] & 0xc0 == 0x80,
+            "Invalid FLAC frame number continuation"
+        );
         bytes.push(byte[0]);
     }
     let extra = match block_code {
@@ -477,7 +489,10 @@ fn write_header(output: &mut impl Write, kind: u8, size: u64) -> Result<()> {
 fn copy_range(input: &mut File, output: &mut impl Write, start: u64, size: u64) -> Result<()> {
     input.seek(SeekFrom::Start(start))?;
     let count = io::copy(&mut Read::by_ref(input).take(size), output)?;
-    ensure!(count == size, "FLAC changed or was truncated during tag editing");
+    ensure!(
+        count == size,
+        "FLAC changed or was truncated during tag editing"
+    );
     Ok(())
 }
 
@@ -497,7 +512,10 @@ fn compare_range(
         let count = remaining.min(a.len() as u64) as usize;
         left.read_exact(&mut a[..count])?;
         right.read_exact(&mut b[..count])?;
-        ensure!(a[..count] == b[..count], "FLAC preserved bytes failed verification");
+        ensure!(
+            a[..count] == b[..count],
+            "FLAC preserved bytes failed verification"
+        );
         remaining -= count as u64;
     }
     Ok(())
@@ -537,9 +555,8 @@ pub(super) fn read_tags(path: &Path) -> Result<TrackTags> {
                 if normalized.starts_with("lyricist") {
                     return None;
                 }
-                super::tag_fields::is_lyric_field_key(&normalized).then(|| {
-                    (value, super::tag_fields::get_lyric_priority(&normalized))
-                })
+                super::tag_fields::is_lyric_field_key(&normalized)
+                    .then(|| (value, super::tag_fields::get_lyric_priority(&normalized)))
             })
             .max_by_key(|(_, priority)| *priority)
             .map(|(value, _)| value.to_string());
@@ -558,8 +575,8 @@ pub(super) fn write(source: &Path, destination: &Path, request: &TagWriteRequest
             data.len() as u64 + 32 <= MAX_BLOCK_SIZE,
             "FLAC cover exceeds the 24-bit block size limit"
         );
-        let mut picture = Picture::from_reader(&mut data.as_slice())
-            .context("Cover image data is invalid")?;
+        let mut picture =
+            Picture::from_reader(&mut data.as_slice()).context("Cover image data is invalid")?;
         picture.set_pic_type(PictureType::CoverFront);
         let info = PictureInformation::from_picture(&picture)?;
         let bytes = picture.as_flac_bytes(info, false);
@@ -606,14 +623,18 @@ pub(super) fn write(source: &Path, destination: &Path, request: &TagWriteRequest
     drop(output);
 
     let mut saved_file = File::open(destination)?;
-    let saved = Layout::read(&mut saved_file).context("Edited FLAC structure verification failed")?;
+    let saved =
+        Layout::read(&mut saved_file).context("Edited FLAC structure verification failed")?;
     ensure!(
         saved.comments == layout.comments,
         "FLAC text metadata verification failed"
     );
     // 写前解析与写后解析必须使用同一语义，避免保存成功却读不到字段。
     saved.tagged(&mut saved_file)?;
-    ensure!(saved.marker == layout.marker, "FLAC leading tag verification failed");
+    ensure!(
+        saved.marker == layout.marker,
+        "FLAC leading tag verification failed"
+    );
     compare_range(&mut input, 0, &mut saved_file, 0, layout.marker + 4)?;
     let mut retained = saved
         .blocks

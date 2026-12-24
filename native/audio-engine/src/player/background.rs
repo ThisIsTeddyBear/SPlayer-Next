@@ -173,6 +173,9 @@ impl InnerPlayer {
             return;
         }
 
+        let Some(shared) = self.shared.as_ref().map(Arc::clone) else {
+            return;
+        };
         let stop_flag = Arc::new(AtomicBool::new(false));
         self.fft_timer_stop = Some(Arc::clone(&stop_flag));
 
@@ -184,7 +187,7 @@ impl InnerPlayer {
         };
 
         let handle = thread::spawn(move || {
-            while !stop_flag.load(Ordering::Relaxed) {
+            while !stop_flag.load(Ordering::Relaxed) && !shared.is_all_consumed() {
                 if fft_enabled.load(Ordering::Relaxed) {
                     let (ldata, rdata) = fft.analyze();
                     cb(PlayerEvent::FftData { ldata, rdata });
@@ -209,7 +212,7 @@ impl InnerPlayer {
     pub fn set_fft_enabled(&mut self, enabled: bool) {
         self.fft_enabled.store(enabled, Ordering::Relaxed);
         self.fft.set_enabled(enabled);
-        if enabled && self.state == PlayerState::Playing {
+        if enabled && self.state() == PlayerState::Playing {
             self.start_fft_timer();
         } else if !enabled {
             self.stop_fft_timer();

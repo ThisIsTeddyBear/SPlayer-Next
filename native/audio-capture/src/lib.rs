@@ -86,7 +86,11 @@ impl AudioCaptureSession {
         let source = match config.source.as_str() {
             "system" => CaptureSource::System,
             "microphone" => CaptureSource::Microphone,
-            other => return Err(napi::Error::from_reason(format!("Unknown capture source: {other}"))),
+            other => {
+                return Err(napi::Error::from_reason(format!(
+                    "Unknown capture source: {other}"
+                )))
+            }
         };
         if !platform_supported() {
             return Err(napi::Error::from_reason(
@@ -95,7 +99,7 @@ impl AudioCaptureSession {
         }
         let cfg = CaptureConfig {
             source,
-            duration_ms: config.duration_ms,
+            duration_ms: config.duration_ms.clamp(3_000, 12_000),
         };
         let tsfn = callback.build_threadsafe_function().build()?;
         let emitter: backend::CaptureEmitter = Arc::new(move |event: JsCaptureEvent| {
@@ -115,13 +119,29 @@ impl AudioCaptureSession {
             };
             match open_backend(&cfg, Arc::clone(&cancelled)) {
                 Ok(b) => {
-                    if cancelled.load(Ordering::Acquire) {
-                        b.cancel();
+                    {
+                        let mut active = backend.lock().unwrap();
+                        *active = Some(Arc::clone(&b));
+                        if cancelled.load(Ordering::Acquire) {
+                            b.cancel();
+                        }
                     }
-                    *backend.lock().unwrap() = Some(Arc::clone(&b));
                     sink.set_sample_rate(b.sample_rate());
-                    match b.run(&mut sink) {
-                        Ok(()) => sink.emit_done(b.is_cancelled()),
+                    let result = b.run(&mut sink);
+                    let was_cancelled = {
+                        let mut active = backend.lock().unwrap();
+                        if active
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &b))
+                        {
+                            drop(active.take());
+                        }
+                        b.is_cancelled()
+                    };
+                    // 在采集线程的 COM 公寓退出前释放采集接口和事件句柄。
+                    drop(b);
+                    match result {
+                        Ok(()) => sink.emit_done(was_cancelled),
                         Err(e) => sink.emit_error(e),
                     }
                 }

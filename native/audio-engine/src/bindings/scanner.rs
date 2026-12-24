@@ -13,6 +13,33 @@ use crate::scanner;
 /// 全局扫描取消标志
 static SCAN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
+struct ScanCancellation {
+    flag: Arc<AtomicBool>,
+}
+
+impl ScanCancellation {
+    fn new() -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Some(previous) = SCAN_CANCEL.lock().replace(Arc::clone(&flag)) {
+            previous.store(true, Ordering::Release);
+        }
+        Self { flag }
+    }
+}
+
+impl Drop for ScanCancellation {
+    fn drop(&mut self) {
+        let mut active = SCAN_CANCEL.lock();
+        // 旧扫描退出时不能清除新扫描的取消标志。
+        if active
+            .as_ref()
+            .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+        {
+            *active = None;
+        }
+    }
+}
+
 /// 已有文件记录，用于增量扫描比对
 #[napi(object)]
 pub struct FileRecord {
@@ -119,9 +146,7 @@ pub fn scan_dirs(
             .collect()
     });
 
-    // 创建取消标志并保存到全局，供 cancel_scan 使用
-    let cancel = Arc::new(AtomicBool::new(false));
-    *SCAN_CANCEL.lock() = Some(Arc::clone(&cancel));
+    let cancellation = ScanCancellation::new();
 
     thread::spawn(move || {
         let emit = |event: scanner::ScanEvent| {
@@ -162,12 +187,10 @@ pub fn scan_dirs(
             &dirs,
             cover_cache_dir.as_deref(),
             records.as_deref(),
-            &cancel,
+            &cancellation.flag,
             &emit,
         );
-
-        // 扫描结束后清除全局取消标志
-        *SCAN_CANCEL.lock() = None;
+        drop(cancellation);
     });
 
     Ok(())
@@ -179,5 +202,24 @@ pub fn cancel_scan() {
     if let Some(cancel) = SCAN_CANCEL.lock().as_ref() {
         cancel.store(true, Ordering::Release);
         info!("Scan cancellation signal sent");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finishing_an_old_scan_does_not_clear_the_current_cancellation() {
+        let old = ScanCancellation::new();
+        cancel_scan();
+        let current = ScanCancellation::new();
+        assert!(old.flag.load(Ordering::Acquire));
+        drop(old);
+
+        cancel_scan();
+        assert!(current.flag.load(Ordering::Acquire));
+        drop(current);
+        assert!(SCAN_CANCEL.lock().is_none());
     }
 }

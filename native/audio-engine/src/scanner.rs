@@ -221,6 +221,10 @@ pub fn scan_directories(
         }
         let mut had_traversal_error = false;
         for entry in WalkDir::new(dir).follow_links(true) {
+            if cancel.load(Ordering::Relaxed) {
+                info!("Scan cancelled during file collection");
+                return;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {

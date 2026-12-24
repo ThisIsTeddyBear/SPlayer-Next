@@ -77,8 +77,8 @@ impl DecoderSampleReader {
 
     fn next_underrun_sample(&mut self) -> f32 {
         let fade_frames = self.frames_for_ms(UNDERRUN_FADE_MS);
-        let gain = 1.0
-            - (self.underrun_frames_emitted + 1).min(fade_frames) as f32 / fade_frames as f32;
+        let gain =
+            1.0 - (self.underrun_frames_emitted + 1).min(fade_frames) as f32 / fade_frames as f32;
         let output = self.last_frame[self.channel_index] * gain;
         self.underrun_samples_remaining -= 1;
         if self.advance_channel() {
@@ -254,9 +254,7 @@ mod tests {
         assert_next_sample(&mut source, -1.0);
         assert_next_sample(&mut source, 0.8);
         shared.push_output(AudioChunk {
-            player_samples: vec![
-                1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0,
-            ],
+            player_samples: vec![1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0],
             fft_samples: vec![],
             source_sample_count: 10,
         });

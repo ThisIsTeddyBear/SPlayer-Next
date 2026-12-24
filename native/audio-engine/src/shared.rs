@@ -86,7 +86,11 @@ impl Shared {
     }
 
     pub fn bind_cancel_handle(&self, cancel_handle: HttpCancelHandle) {
-        *self.cancel_handle.lock() = Some(cancel_handle);
+        let mut handle = self.cancel_handle.lock();
+        if self.is_stopping() {
+            cancel_handle.cancel();
+        }
+        *handle = Some(cancel_handle);
     }
 
     pub fn set_normalization_gain(&self, gain: f32) {
@@ -290,23 +294,31 @@ impl Shared {
     }
 
     pub fn mark_eof(&self) {
+        // 终止条件与等待使用同一把锁，避免通知落在检查条件与进入等待之间。
+        let _decoded = self.decoded_buffer.lock();
         self.decode_eof.store(true, Ordering::Release);
         self.decoded_condvar.notify_all();
     }
 
     pub fn mark_output_eof(&self) {
+        let _decoded = self.decoded_buffer.lock();
+        let _output = self.output_buffer.lock();
         self.output_eof.store(true, Ordering::Release);
         self.decoded_condvar.notify_all();
         self.output_condvar.notify_all();
     }
 
     pub fn stop(&self) {
-        self.is_stopping.store(true, Ordering::Release);
+        {
+            let _decoded = self.decoded_buffer.lock();
+            let _output = self.output_buffer.lock();
+            self.is_stopping.store(true, Ordering::Release);
+            self.decoded_condvar.notify_all();
+            self.output_condvar.notify_all();
+        }
         if let Some(handle) = self.cancel_handle.lock().as_ref() {
             handle.cancel();
         }
-        self.decoded_condvar.notify_all();
-        self.output_condvar.notify_all();
     }
 
     pub fn drain_buffer(&self) {
@@ -329,6 +341,61 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn decode_eof_synchronizes_with_the_waiting_consumer() {
+        let shared = Shared::new(48_000, 2);
+        let mut buffer = shared.decoded_buffer.lock();
+        let worker_shared = Arc::clone(&shared);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            worker_shared.mark_eof();
+            finished_tx.send(()).unwrap();
+        });
+        started_rx.recv().unwrap();
+        let completed_before_wait = finished_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+        let result = shared
+            .decoded_condvar
+            .wait_for(&mut buffer, Duration::from_secs(1));
+        drop(buffer);
+        worker.join().unwrap();
+        assert!(!completed_before_wait);
+        assert!(!result.timed_out());
+        assert!(shared.pop_decoded().is_none());
+    }
+
+    #[test]
+    fn output_eof_and_stop_wake_startup_waiters() {
+        let finishers: [fn(&Shared); 2] = [Shared::mark_output_eof, Shared::stop];
+        for finish in finishers {
+            let shared = Shared::new(48_000, 2);
+            let worker_shared = Arc::clone(&shared);
+            let mut buffer = shared.output_buffer.lock();
+            let (started_tx, started_rx) = mpsc::channel();
+            let (finished_tx, finished_rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                finish(&worker_shared);
+                finished_tx.send(()).unwrap();
+            });
+            started_rx.recv().unwrap();
+            let completed_before_wait =
+                finished_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+            let result = shared
+                .output_condvar
+                .wait_for(&mut buffer, Duration::from_secs(1));
+            assert!(shared.playback_buffer_ready(&buffer));
+            drop(buffer);
+            worker.join().unwrap();
+            assert!(!completed_before_wait);
+            assert!(!result.timed_out());
+        }
+    }
 
     #[test]
     fn sample_buffer_pools_are_bounded() {

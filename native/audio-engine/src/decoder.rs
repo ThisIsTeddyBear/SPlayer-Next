@@ -109,9 +109,6 @@ fn run_decode_safely(shared: &Shared, decode: impl FnOnce()) {
 impl DecoderData {
     ///
     pub fn seek(&mut self, position_secs: f64) -> bool {
-        if let Some(handle) = &self.cancel_handle {
-            handle.reset();
-        }
         let Ok(target) = Duration::try_from_secs_f64(position_secs) else {
             return false;
         };
@@ -147,7 +144,8 @@ pub fn prepare_decode(
     let duration_secs = reader.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let stream_info = metadata::extract_stream_info(info);
     ensure!(stream_info.channels > 0, "源音频没有有效声道");
-    let source_channels = u16::try_from(stream_info.channels).context("Source audio channel count is out of range")?;
+    let source_channels = u16::try_from(stream_info.channels)
+        .context("Source audio channel count is out of range")?;
     let codec = info.codec_name.clone().unwrap_or_default();
 
     let raw_metadata = reader.metadata();
@@ -195,6 +193,7 @@ pub fn start_prepared_decode(
     JoinHandle<DecoderData>,
     Option<HttpCancelHandle>,
 )> {
+    configure_processing(&shared, &equalizer, &tempo)?;
     let PreparedDecoder {
         reader,
         mut metadata,
@@ -228,12 +227,13 @@ pub fn start_prepared_decode(
             priority::boost_current_audio_thread("audio-decoder");
             let mut data = data;
             let dsp_shared = Arc::clone(&decode_shared);
-            let dsp_handle = thread::Builder::new()
-                .name("audio-dsp".to_string())
-                .spawn(move || {
-                    priority::boost_current_audio_thread("audio-dsp");
-                    run_dsp_safely(dsp_shared, equalizer, tempo);
-                });
+            let dsp_handle =
+                thread::Builder::new()
+                    .name("audio-dsp".to_string())
+                    .spawn(move || {
+                        priority::boost_current_audio_thread("audio-dsp");
+                        run_dsp_safely(dsp_shared, equalizer, tempo);
+                    });
             let Ok(dsp_handle) = dsp_handle else {
                 decode_shared.mark_decode_failed();
                 decode_shared.mark_output_eof();
@@ -261,6 +261,7 @@ pub fn resume_decode(
     equalizer: Arc<Mutex<Equalizer>>,
     tempo: Arc<Mutex<StretchProcessor>>,
 ) -> Result<JoinHandle<DecoderData>> {
+    configure_processing(&shared, &equalizer, &tempo)?;
     if let Some(handle) = data.cancel_handle() {
         shared.bind_cancel_handle(handle);
     }
@@ -271,12 +272,13 @@ pub fn resume_decode(
             priority::boost_current_audio_thread("audio-decoder");
             let mut data = data;
             let dsp_shared = Arc::clone(&decode_shared);
-            let dsp_handle = thread::Builder::new()
-                .name("audio-dsp".to_string())
-                .spawn(move || {
-                    priority::boost_current_audio_thread("audio-dsp");
-                    run_dsp_safely(dsp_shared, equalizer, tempo);
-                });
+            let dsp_handle =
+                thread::Builder::new()
+                    .name("audio-dsp".to_string())
+                    .spawn(move || {
+                        priority::boost_current_audio_thread("audio-dsp");
+                        run_dsp_safely(dsp_shared, equalizer, tempo);
+                    });
             let Ok(dsp_handle) = dsp_handle else {
                 decode_shared.mark_decode_failed();
                 decode_shared.mark_output_eof();
@@ -297,32 +299,72 @@ pub fn resume_decode(
     Ok(handle)
 }
 
+fn configure_processing(
+    shared: &Shared,
+    equalizer: &Mutex<Equalizer>,
+    tempo: &Mutex<StretchProcessor>,
+) -> Result<()> {
+    // 在处理器锁内检查取消状态，防止旧的解码任务覆盖新音源格式。
+    {
+        let mut equalizer = equalizer.lock();
+        ensure!(
+            !shared.is_stopping(),
+            "[Cancelled] playback preparation was superseded"
+        );
+        equalizer.set_output_format(shared.sample_rate(), shared.channels());
+        equalizer.reset_state();
+    }
+    {
+        let mut tempo = tempo.lock();
+        ensure!(
+            !shared.is_stopping(),
+            "[Cancelled] playback preparation was superseded"
+        );
+        tempo.set_output_format(shared.sample_rate(), shared.channels());
+        tempo.reset();
+    }
+    Ok(())
+}
+
 fn process_audio_chunk(
     mut chunk: AudioChunk,
     equalizer: &Mutex<Equalizer>,
     tempo: &Mutex<StretchProcessor>,
     limiter: &mut OutputLimiter,
     tempo_scratch: &mut Vec<f32>,
-    channels: u16,
-    bit_perfect: bool,
-) -> AudioChunk {
-    if chunk.player_samples.is_empty() || bit_perfect {
-        return chunk;
+    shared: &Shared,
+) -> Option<AudioChunk> {
+    if shared.is_stopping() {
+        return None;
+    }
+    if chunk.player_samples.is_empty() || shared.is_bit_perfect() {
+        return Some(chunk);
     }
 
-    equalizer
-        .lock()
-        .process_interleaved(&mut chunk.player_samples);
-    if tempo.lock().is_bypass() {
-        limiter.process(&mut chunk.player_samples, channels);
-        return chunk;
+    {
+        let mut equalizer = equalizer.lock();
+        if shared.is_stopping() {
+            return None;
+        }
+        equalizer.process_interleaved(&mut chunk.player_samples);
     }
 
-    tempo_scratch.clear();
-    tempo.lock().process(&chunk.player_samples, tempo_scratch);
-    limiter.process(tempo_scratch, channels);
+    {
+        let mut tempo = tempo.lock();
+        if shared.is_stopping() {
+            return None;
+        }
+        if tempo.is_bypass() {
+            drop(tempo);
+            limiter.process(&mut chunk.player_samples, shared.channels());
+            return Some(chunk);
+        }
+        tempo_scratch.clear();
+        tempo.process(&chunk.player_samples, tempo_scratch);
+    }
+    limiter.process(tempo_scratch, shared.channels());
     std::mem::swap(&mut chunk.player_samples, tempo_scratch);
-    chunk
+    Some(chunk)
 }
 
 fn run_dsp_loop(shared: &Shared, equalizer: &Mutex<Equalizer>, tempo: &Mutex<StretchProcessor>) {
@@ -333,6 +375,9 @@ fn run_dsp_loop(shared: &Shared, equalizer: &Mutex<Equalizer>, tempo: &Mutex<Str
     loudness.set_has_replay_gain(has_replay_gain);
     let mut applied_normalization_gain = 1.0;
     while let Some(mut chunk) = shared.pop_decoded() {
+        if shared.is_stopping() {
+            break;
+        }
         for sample in &mut chunk.player_samples {
             if !sample.is_finite() {
                 *sample = 0.0;
@@ -345,15 +390,16 @@ fn run_dsp_loop(shared: &Shared, equalizer: &Mutex<Equalizer>, tempo: &Mutex<Str
             has_replay_gain,
             &mut applied_normalization_gain,
         );
-        let chunk = process_audio_chunk(
+        let Some(chunk) = process_audio_chunk(
             chunk,
             equalizer,
             tempo,
             &mut limiter,
             &mut tempo_scratch,
-            shared.channels(),
-            shared.is_bit_perfect(),
-        );
+            shared,
+        ) else {
+            break;
+        };
         shared.push_output(chunk);
         if shared.is_stopping() {
             break;
@@ -377,6 +423,9 @@ fn run_dsp_safely(
 }
 
 fn apply_gain_ramp(samples: &mut [f32], channels: u16, from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
     let channels = usize::from(channels);
     let frame_count = samples.len() / channels;
     if frame_count == 0 {
@@ -408,12 +457,7 @@ fn apply_normalization(
     } else {
         loudness.process(samples)
     };
-    apply_gain_ramp(
-        samples,
-        shared.channels(),
-        *applied_gain,
-        target_gain,
-    );
+    apply_gain_ramp(samples, shared.channels(), *applied_gain, target_gain);
     *applied_gain = target_gain;
 }
 
@@ -424,13 +468,14 @@ fn open_source(
 ) -> Result<(AudioReader, Option<HttpCancelHandle>)> {
     let (reader, cancel) = if source.starts_with("http://") || source.starts_with("https://") {
         let http = HttpAudioSource::new_with_cancel_handle(source, &cancel_handle)?;
-        let reader =
-            AudioReader::new(http).with_context(|| format!("Failed to open network audio: {source}"))?;
+        let reader = AudioReader::new(http)
+            .with_context(|| format!("Failed to open network audio: {source}"))?;
         (reader, Some(cancel_handle))
     } else {
-        let file = File::open(source).with_context(|| format!("Failed to open local file: {source}"))?;
-        let reader =
-            AudioReader::new(file).with_context(|| format!("Failed to open local audio: {source}"))?;
+        let file =
+            File::open(source).with_context(|| format!("Failed to open local file: {source}"))?;
+        let reader = AudioReader::new(file)
+            .with_context(|| format!("Failed to open local audio: {source}"))?;
         (reader, None)
     };
 
@@ -604,6 +649,7 @@ mod tests {
         equalizer.lock().set_enabled(true);
         equalizer.lock().set_preamp_db(12.0);
         let tempo = Mutex::new(StretchProcessor::new(2, 48_000));
+        let shared = Shared::new(48_000, 2);
         let mut limiter = OutputLimiter::new();
         let mut scratch = Vec::new();
 
@@ -617,9 +663,9 @@ mod tests {
             &tempo,
             &mut limiter,
             &mut scratch,
-            2,
-            false,
-        );
+            &shared,
+        )
+        .unwrap();
 
         assert!(processed
             .player_samples
@@ -631,6 +677,7 @@ mod tests {
     fn tempo_changes_output_length_but_preserves_source_count() {
         let equalizer = Mutex::new(Equalizer::new(48_000, 2));
         let tempo = Mutex::new(StretchProcessor::new(2, 48_000));
+        let shared = Shared::new(48_000, 2);
         tempo.lock().set_speed(2.0);
         let mut limiter = OutputLimiter::new();
         let mut scratch = Vec::new();
@@ -646,12 +693,40 @@ mod tests {
             &tempo,
             &mut limiter,
             &mut scratch,
-            2,
-            false,
-        );
+            &shared,
+        )
+        .unwrap();
 
         assert_eq!(processed.source_sample_count, 4096);
         assert_eq!(processed.player_samples.len(), 2048);
+    }
+
+    #[test]
+    fn cancelled_decoder_cannot_configure_or_process_shared_dsp() {
+        let equalizer = Mutex::new(Equalizer::new(48_000, 2));
+        let tempo = Mutex::new(StretchProcessor::new(2, 48_000));
+        let obsolete = Shared::new(44_100, 1);
+        let current = Shared::new(48_000, 2);
+        obsolete.stop();
+
+        configure_processing(&current, &equalizer, &tempo).unwrap();
+        assert!(configure_processing(&obsolete, &equalizer, &tempo).is_err());
+
+        let mut limiter = OutputLimiter::new();
+        let mut scratch = Vec::new();
+        assert!(process_audio_chunk(
+            AudioChunk {
+                player_samples: vec![0.25],
+                fft_samples: Vec::new(),
+                source_sample_count: 1,
+            },
+            &equalizer,
+            &tempo,
+            &mut limiter,
+            &mut scratch,
+            &obsolete,
+        )
+        .is_none());
     }
 
     #[test]
@@ -679,6 +754,16 @@ mod tests {
         assert_eq!(samples[6], samples[7]);
         assert!((samples[0] - 0.875).abs() < 1e-6);
         assert!((samples[6] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unity_gain_preserves_samples_bit_for_bit() {
+        let original = [0.0_f32, -0.0, 0.123, -0.456, f32::MIN_POSITIVE, 1.0];
+        let mut samples = original;
+
+        apply_gain_ramp(&mut samples, 2, 1.0, 1.0);
+
+        assert_eq!(samples.map(f32::to_bits), original.map(f32::to_bits));
     }
 
     #[test]

@@ -40,6 +40,7 @@ struct StereoSampleBuffer {
 struct FftWorkBuffers {
     windowed_l: Vec<Complex<f32>>,
     windowed_r: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
     output_l: Vec<f32>,
     output_r: Vec<f32>,
 }
@@ -48,6 +49,7 @@ impl FftAnalyzer {
     pub fn new() -> Self {
         let mut planner = FftPlanner::<f32>::new();
         let fft_plan = planner.plan_fft_forward(FFT_SIZE);
+        let scratch_len = fft_plan.get_inplace_scratch_len();
         let window = (0..FFT_SIZE)
             .map(|i| {
                 0.54 - 0.46
@@ -68,6 +70,7 @@ impl FftAnalyzer {
             work: Mutex::new(FftWorkBuffers {
                 windowed_l: vec![Complex::new(0.0, 0.0); FFT_SIZE],
                 windowed_r: vec![Complex::new(0.0, 0.0); FFT_SIZE],
+                scratch: vec![Complex::new(0.0, 0.0); scratch_len],
                 output_l: vec![0.0; OUTPUT_BINS],
                 output_r: vec![0.0; OUTPUT_BINS],
             }),
@@ -118,6 +121,8 @@ impl FftAnalyzer {
 
     /// 计算频谱，返回左右声道 (ldata, rdata) 各 OUTPUT_BINS 个值，范围 [0.0, 1.0]
     pub fn analyze(&self) -> (Vec<f32>, Vec<f32>) {
+        // 并发分析先等待工作区，避免期间占用播放线程写入的采样缓冲区。
+        let mut work = self.work.lock();
         let buffer = self.sample_buffer.lock();
         if buffer.len < FFT_SIZE {
             return (vec![0.0; OUTPUT_BINS], vec![0.0; OUTPUT_BINS]);
@@ -125,8 +130,6 @@ impl FftAnalyzer {
 
         // 取最新的 FFT_SIZE 个样本
         let start = (buffer.write_pos + MAX_BUFFER_SIZE - FFT_SIZE) % MAX_BUFFER_SIZE;
-
-        let mut work = self.work.lock();
 
         // 应用 Hamming 窗（复用预分配的 windowed 缓冲区）
         self.apply_window(&buffer.left, start, &mut work.windowed_l);
@@ -136,8 +139,14 @@ impl FftAnalyzer {
         drop(buffer);
 
         // 执行 FFT（使用缓存的计划，原地处理）
-        self.fft_plan.process(&mut work.windowed_l);
-        self.fft_plan.process(&mut work.windowed_r);
+        let FftWorkBuffers {
+            windowed_l,
+            windowed_r,
+            scratch,
+            ..
+        } = &mut *work;
+        self.fft_plan.process_with_scratch(windowed_l, scratch);
+        self.fft_plan.process_with_scratch(windowed_r, scratch);
 
         // 将频率段映射到输出频段
         let freq_per_bin = FFT_SAMPLE_RATE as f32 / FFT_SIZE as f32;

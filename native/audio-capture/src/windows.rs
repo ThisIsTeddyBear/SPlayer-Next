@@ -298,8 +298,9 @@ pub fn open_backend(
     let loopback = config.source == CaptureSource::System;
 
     let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|e| BackendError::CaptureFailed(format!("Failed to create the device enumerator: {e}")))?;
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|e| {
+            BackendError::CaptureFailed(format!("Failed to create the device enumerator: {e}"))
+        })?;
     let device: IMMDevice = unsafe { enumerator.GetDefaultAudioEndpoint(flow, eConsole) }
         .map_err(|_| BackendError::NoDevice)?;
 
@@ -338,33 +339,39 @@ pub fn open_backend(
         ),
         Err(_) => {
             // 回退：混音格式 + 手动混音/降采样
-            let mix = unsafe { client.GetMixFormat() }
-                .map_err(|e| BackendError::CaptureFailed(format!("Failed to get the mix format: {e}")))?;
-            let fmt = parse_mix_format(mix)?;
-            let fresh: IAudioClient =
-                unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(map_init_error)?;
-            let init = unsafe {
-                fresh.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK | loopback_flag,
-                    0,
-                    0,
-                    mix,
-                    None,
-                )
-            };
+            let mix = unsafe { client.GetMixFormat() }.map_err(|e| {
+                BackendError::CaptureFailed(format!("Failed to get the mix format: {e}"))
+            })?;
+            let result = (|| {
+                let fmt = parse_mix_format(mix)?;
+                let fresh: IAudioClient =
+                    unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(map_init_error)?;
+                unsafe {
+                    fresh.Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | loopback_flag,
+                        0,
+                        0,
+                        mix,
+                        None,
+                    )
+                }
+                .map_err(map_init_error)?;
+                Ok::<_, BackendError>((fmt, fresh))
+            })();
             unsafe {
                 CoTaskMemFree(Some(mix as *const _));
             }
-            init.map_err(map_init_error)?;
-            (fmt, fresh)
+            result?
         }
     };
 
-    let capture_client: IAudioCaptureClient = unsafe { client.GetService() }
-        .map_err(|e| BackendError::CaptureFailed(format!("Failed to get the capture interface: {e}")))?;
-    let audio_event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
-        .map_err(|e| BackendError::CaptureFailed(format!("Failed to create the event handle: {e}")))?;
+    let capture_client: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| {
+        BackendError::CaptureFailed(format!("Failed to get the capture interface: {e}"))
+    })?;
+    let audio_event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(|e| {
+        BackendError::CaptureFailed(format!("Failed to create the event handle: {e}"))
+    })?;
     let cancel_event = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
         Ok(evt) => evt,
         Err(e) => {
@@ -393,6 +400,6 @@ pub fn open_backend(
         cancel_event,
         cancelled,
         format,
-        duration_ms: config.duration_ms.clamp(3_000, 12_000),
+        duration_ms: config.duration_ms,
     }))
 }

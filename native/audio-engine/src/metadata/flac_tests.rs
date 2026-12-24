@@ -97,7 +97,11 @@ fn png_chunk(bytes: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 /// 大图片用合法的私有辅助块占位，无需分配巨大的解码位图。
 fn png(overflow: bool) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    png_chunk(&mut bytes, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+    png_chunk(
+        &mut bytes,
+        b"IHDR",
+        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0],
+    );
     if overflow {
         png_chunk(&mut bytes, b"spLa", &vec![0; 1 << 24]);
     }
@@ -141,12 +145,7 @@ fn file_bytes(blocks: &[(u8, Vec<u8>)]) -> Vec<u8> {
     stream_info[..4].copy_from_slice(&[0, 16, 0, 16]);
     let properties = (44100u64 << 44) | (1 << 41) | (15 << 36) | 16;
     stream_info[10..18].copy_from_slice(&properties.to_be_bytes());
-    bytes.extend_from_slice(&[
-        if blocks.is_empty() { 0x80 } else { 0 },
-        0,
-        0,
-        34,
-    ]);
+    bytes.extend_from_slice(&[if blocks.is_empty() { 0x80 } else { 0 }, 0, 0, 34]);
     bytes.extend_from_slice(&stream_info);
     for (index, (kind, payload)) in blocks.iter().enumerate() {
         // 复现旧封装器的长度截断，载荷仍完整写入。
@@ -168,15 +167,11 @@ fn raw_blocks(path: &Path) -> (Vec<(u8, Vec<u8>)>, Vec<u8>) {
         let kind = bytes[offset] & 0x7f;
         let last = bytes[offset] & 0x80 != 0;
         let start = offset + 4;
-        let mut size = u32::from_be_bytes([
-            0,
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
+        let mut size =
+            u32::from_be_bytes([0, bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
+                as usize;
         if kind == 6 {
-            let mime =
-                u32::from_be_bytes(bytes[start + 4..start + 8].try_into().unwrap()) as usize;
+            let mime = u32::from_be_bytes(bytes[start + 4..start + 8].try_into().unwrap()) as usize;
             let description_offset = start + 8 + mime;
             let description = u32::from_be_bytes(
                 bytes[description_offset..description_offset + 4]
@@ -235,8 +230,16 @@ fn text_edits_preserve_pictures_unknown_blocks_and_unedited_comments() {
     let after = raw_blocks(&fixture.0);
     assert_eq!(after.1, before.1);
     assert_eq!(
-        after.0.iter().filter(|(kind, _)| *kind != 4).collect::<Vec<_>>(),
-        before.0.iter().filter(|(kind, _)| *kind != 4).collect::<Vec<_>>()
+        after
+            .0
+            .iter()
+            .filter(|(kind, _)| *kind != 4)
+            .collect::<Vec<_>>(),
+        before
+            .0
+            .iter()
+            .filter(|(kind, _)| *kind != 4)
+            .collect::<Vec<_>>()
     );
     let expected = comments(&[
         "ARTIST=歌手 A",
@@ -247,7 +250,10 @@ fn text_edits_preserve_pictures_unknown_blocks_and_unedited_comments() {
         "COMMENT=原始注释",
         "TITLE=新标题 🎵",
     ]);
-    assert!(after.0.iter().any(|(kind, bytes)| *kind == 4 && *bytes == expected));
+    assert!(after
+        .0
+        .iter()
+        .any(|(kind, bytes)| *kind == 4 && *bytes == expected));
     let tags = read_editor_tags(&request.path).unwrap();
     assert_eq!(tags.title.as_deref(), Some("新标题 🎵"));
     assert_eq!(tags.track_number, Some(6));
@@ -299,7 +305,10 @@ fn replacing_oversized_cover_removes_every_old_image_byte() {
     let fixture = Fixture::new(
         "replace",
         &file_bytes(&[
-            (4, comments(&["TITLE=原名", "COVERART=AAAA", "COVERARTMIME=image/png"])),
+            (
+                4,
+                comments(&["TITLE=原名", "COVERART=AAAA", "COVERARTMIME=image/png"]),
+            ),
             (6, picture(true)),
             (6, picture(false)),
         ]),
@@ -326,7 +335,10 @@ fn oversized_replacement_is_rejected_without_replacing_original() {
     let fixture = Fixture::new("reject-new-cover", &bytes);
     let mut request = fixture.request();
     request.cover = Some(png(true));
-    assert!(write_tags(&request).unwrap_err().to_string().contains("FLAC"));
+    assert!(write_tags(&request)
+        .unwrap_err()
+        .to_string()
+        .contains("FLAC"));
     assert_eq!(fs::read(&fixture.0).unwrap(), bytes);
     fixture.assert_no_temporary_files();
 }
@@ -335,18 +347,21 @@ fn oversized_replacement_is_rejected_without_replacing_original() {
 fn partial_number_edits_preserve_totals_and_clear_all_lyric_aliases() {
     let fixture = Fixture::new(
         "numbers",
-        &file_bytes(&[(4, comments(&[
-            "TRACKNUMBER=6/7",
-            "DISCNUMBER=1/2",
-            "ALBUM ARTIST=原歌手",
-            "DATE=2019-05-14",
-            "YEAR=2018",
-            "LYRICS=旧歌词",
-            "UNSYNCED LYRICS ENG=另一份旧歌词",
-            "LYRICIST=作词者",
-            "LYRICIST ENG=英文作词者",
-            "COMMENT=保留",
-        ]))]),
+        &file_bytes(&[(
+            4,
+            comments(&[
+                "TRACKNUMBER=6/7",
+                "DISCNUMBER=1/2",
+                "ALBUM ARTIST=原歌手",
+                "DATE=2019-05-14",
+                "YEAR=2018",
+                "LYRICS=旧歌词",
+                "UNSYNCED LYRICS ENG=另一份旧歌词",
+                "LYRICIST=作词者",
+                "LYRICIST ENG=英文作词者",
+                "COMMENT=保留",
+            ]),
+        )]),
     );
     let mut request = fixture.request();
     request.track_number = Some(4);
@@ -369,7 +384,10 @@ fn partial_number_edits_preserve_totals_and_clear_all_lyric_aliases() {
     assert_eq!(tag.get_string(ItemKey::Lyricist), Some("作词者"));
     let (blocks, _) = raw_blocks(&fixture.0);
     assert!(blocks.iter().any(|(kind, bytes)| {
-        *kind == 4 && bytes.windows(b"LYRICIST ENG=".len()).any(|key| key == b"LYRICIST ENG=")
+        *kind == 4
+            && bytes
+                .windows(b"LYRICIST ENG=".len())
+                .any(|key| key == b"LYRICIST ENG=")
     }));
 }
 
@@ -377,11 +395,14 @@ fn partial_number_edits_preserve_totals_and_clear_all_lyric_aliases() {
 fn text_edit_preserves_custom_lyrics_and_lyricist_credit() {
     let fixture = Fixture::new(
         "custom-lyrics",
-        &file_bytes(&[(4, comments(&[
-            "TITLE=原名",
-            "UNSYNCED LYRICS ENG=[00:01.00]歌词",
-            "LYRICIST=作词者",
-        ]))]),
+        &file_bytes(&[(
+            4,
+            comments(&[
+                "TITLE=原名",
+                "UNSYNCED LYRICS ENG=[00:01.00]歌词",
+                "LYRICIST=作词者",
+            ]),
+        )]),
     );
     let mut request = fixture.request();
     assert_eq!(
@@ -400,7 +421,9 @@ fn text_edit_preserves_custom_lyrics_and_lyricist_credit() {
         "LYRICIST=作词者",
         "TITLE=新标题",
     ]);
-    assert!(blocks.iter().any(|(kind, bytes)| *kind == 4 && *bytes == expected));
+    assert!(blocks
+        .iter()
+        .any(|(kind, bytes)| *kind == 4 && *bytes == expected));
 }
 
 #[test]

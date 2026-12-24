@@ -59,12 +59,9 @@ const dynamicTransitionProfile = computed(() =>
 
 // 模糊模式：双缓冲层，切歌时交叉淡入淡出
 const cover = ref(media.track?.cover || DEFAULT_COVER);
-watch(
-  [() => media.track?.cover, () => status.trackLoading] as const,
-  ([thumbnail, loading]) => {
-    if (thumbnail || !loading) cover.value = thumbnail || DEFAULT_COVER;
-  },
-);
+watch([() => media.track?.cover, () => status.trackLoading] as const, ([thumbnail, loading]) => {
+  if (thumbnail || !loading) cover.value = thumbnail || DEFAULT_COVER;
+});
 
 const blurLayers = reactive([
   { src: cover.value, active: true },
@@ -74,41 +71,38 @@ let currentLayerIndex = 0;
 let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
-watch(
-  [cover, () => status.isPlayerExpanded, bgType] as const,
-  ([targetCover, expanded, type]) => {
-    const token = ++switchToken;
+watch([cover, () => status.isPlayerExpanded, bgType] as const, ([targetCover, expanded, type]) => {
+  const token = ++switchToken;
 
-    if (preloadImg) {
-      preloadImg.src = "";
-      preloadImg = null;
-    }
-    if (!expanded || type !== "blur") return;
-    if (blurLayers[currentLayerIndex].src === targetCover) return;
-    const nextIndex = currentLayerIndex === 0 ? 1 : 0;
-    const switchLayer = (src: string) => {
+  if (preloadImg) {
+    preloadImg.src = "";
+    preloadImg = null;
+  }
+  if (!expanded || type !== "blur") return;
+  if (blurLayers[currentLayerIndex].src === targetCover) return;
+  const nextIndex = currentLayerIndex === 0 ? 1 : 0;
+  const switchLayer = (src: string) => {
+    if (token !== switchToken) return;
+    preloadImg = null;
+    blurLayers[nextIndex].src = src;
+    nextTick(() => {
       if (token !== switchToken) return;
-      preloadImg = null;
-      blurLayers[nextIndex].src = src;
-      nextTick(() => {
+      requestAnimationFrame(() => {
         if (token !== switchToken) return;
-        requestAnimationFrame(() => {
-          if (token !== switchToken) return;
-          blurLayers[nextIndex].active = true;
-          blurLayers[currentLayerIndex].active = false;
-          currentLayerIndex = nextIndex;
-        });
+        blurLayers[nextIndex].active = true;
+        blurLayers[currentLayerIndex].active = false;
+        currentLayerIndex = nextIndex;
       });
-    };
-    const img = new Image();
-    preloadImg = img;
-    img.src = targetCover;
-    img
-      .decode()
-      .then(() => switchLayer(targetCover))
-      .catch(() => switchLayer(DEFAULT_COVER));
-  },
-);
+    });
+  };
+  const img = new Image();
+  preloadImg = img;
+  img.src = targetCover;
+  img
+    .decode()
+    .then(() => switchLayer(targetCover))
+    .catch(() => switchLayer(DEFAULT_COVER));
+});
 
 onBeforeUnmount(() => {
   clearTimeout(bgReadyTimer);

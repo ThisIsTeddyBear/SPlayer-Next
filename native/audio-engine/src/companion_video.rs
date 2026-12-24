@@ -154,7 +154,9 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
     let inverse = planner.plan_fft_inverse(fft_size);
     let mut scratch = vec![
         Complex32::default();
-        forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len())
+        forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len())
     ];
     let audio_spectra: [Vec<Complex32>; BANDS] = std::array::from_fn(|band| {
         let mut spectrum = vec![Complex32::default(); fft_size];
@@ -241,7 +243,8 @@ fn match_blocks(audio: &[Feature], video: &[Feature]) -> Vec<Segment> {
             let audio_start_ms = audio_start as u32 * HOP_MS;
             let duration_ms = section.len() as u32 * HOP_MS;
             if let Some(last) = segments.last_mut() {
-                let last_video_end_ms = last.video_start_ms + last.audio_end_ms - last.audio_start_ms;
+                let last_video_end_ms =
+                    last.video_start_ms + last.audio_end_ms - last.audio_start_ms;
                 if video_start_ms == last_video_end_ms
                     && audio_start_ms.abs_diff(last.audio_end_ms) <= 2 * HOP_MS
                 {

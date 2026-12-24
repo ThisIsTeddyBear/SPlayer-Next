@@ -13,20 +13,22 @@ mod imp {
     impl RenderThreadPriority {
         pub fn new() -> Option<Self> {
             let mut task_index = 0;
-            let handle = match unsafe {
-                AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index)
-            } {
-                Ok(handle) => handle,
-                Err(error) => {
-                    warn!(%error, "Could not register the exclusive render thread with MMCSS");
-                    boost_current_audio_thread("wasapi-exclusive-output");
-                    return None;
-                }
-            };
+            let handle =
+                match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index) } {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        warn!(%error, "Could not register the exclusive render thread with MMCSS");
+                        boost_current_audio_thread("wasapi-exclusive-output");
+                        return None;
+                    }
+                };
             if let Err(error) = unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_HIGH) } {
                 warn!(%error, "Could not set the exclusive render thread MMCSS priority");
             }
-            debug!(task_index, "Registered exclusive render thread as MMCSS Pro Audio");
+            debug!(
+                task_index,
+                "Registered exclusive render thread as MMCSS Pro Audio"
+            );
             Some(Self(handle))
         }
     }

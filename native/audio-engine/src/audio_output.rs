@@ -255,7 +255,10 @@ impl AudioOutput {
 
 impl Drop for AudioOutput {
     fn drop(&mut self) {
-        debug!(generation = self.generation, "Releasing audio output configuration");
+        debug!(
+            generation = self.generation,
+            "Releasing audio output configuration"
+        );
     }
 }
 
@@ -301,7 +304,9 @@ mod mta {
                 let _ = result_tx.send(f());
             }))
             .map_err(|_| anyhow!("The MTA thread has exited"))?;
-        result_rx.recv().map_err(|_| anyhow!("The MTA thread panicked"))?
+        result_rx
+            .recv()
+            .map_err(|_| anyhow!("The MTA thread panicked"))?
     }
 }
 
@@ -393,13 +398,16 @@ fn open_device_internal(
 ) -> Result<(cpal::Device, SupportedStreamConfig)> {
     let host = cpal::default_host();
     let device = match device_id {
-        Some(selector) => {
-            find_device(&host, selector).with_context(|| format!("Output device '{selector}' was not found"))?
-        }
+        Some(selector) => find_device(&host, selector)
+            .with_context(|| format!("Output device '{selector}' was not found"))?,
         None => {
-            let default = host.default_output_device().context("No output device is available")?;
-            let default_id = device_id_string(&default).context("Failed to read the default output device ID")?;
-            find_device(&host, &default_id).context("Failed to resolve the default output device endpoint")?
+            let default = host
+                .default_output_device()
+                .context("No output device is available")?;
+            let default_id = device_id_string(&default)
+                .context("Failed to read the default output device ID")?;
+            find_device(&host, &default_id)
+                .context("Failed to resolve the default output device endpoint")?
         }
     };
     let default_config = device

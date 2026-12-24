@@ -217,8 +217,8 @@ fn apply_to_file(source: &Path, destination: &Path, request: &TagWriteRequest) -
 
     if let Some(ref data) = request.cover {
         // from_reader 校验图片签名并识别 mime，非图片数据直接报错
-        let mut picture = Picture::from_reader(&mut data.as_slice())
-            .context("Cover image data is invalid")?;
+        let mut picture =
+            Picture::from_reader(&mut data.as_slice()).context("Cover image data is invalid")?;
         picture.set_pic_type(PictureType::CoverFront);
         while !tag.pictures().is_empty() {
             tag.remove_picture(0);
@@ -317,7 +317,10 @@ mod tests {
         tag.insert_text(ItemKey::Lyricist, "作词者".into());
         assert_eq!(read_lyrics_from_tag(&tag), None);
         tag.insert_text(ItemKey::UnsyncLyrics, "[00:01.00]歌词".into());
-        assert_eq!(read_lyrics_from_tag(&tag).as_deref(), Some("[00:01.00]歌词"));
+        assert_eq!(
+            read_lyrics_from_tag(&tag).as_deref(),
+            Some("[00:01.00]歌词")
+        );
     }
 
     /// 生成 48k 立体声 16bit WAV，使用非零采样检测音频字节是否改变。

@@ -584,7 +584,9 @@ fn run_stream(
     run_loop(
         &client,
         &render_client,
-        device_clock.as_ref().map(|(clock, frequency)| (clock, *frequency)),
+        device_clock
+            .as_ref()
+            .map(|(clock, frequency)| (clock, *frequency)),
         buffer_frames,
         (period_hns / 20_000).max(1) as u32,
         config.channels,

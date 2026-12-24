@@ -239,8 +239,7 @@ fn wav_edits_preserve_pcm_float_extensible_and_ancillary_chunks() {
         }
         if format == 0xfffe {
             let extension = [
-                22, 0, 24, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155,
-                113,
+                22, 0, 24, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113,
             ];
             bytes.splice(36..36, extension);
             bytes[16..20].copy_from_slice(&40u32.to_le_bytes());
@@ -275,8 +274,7 @@ fn wav_edits_preserve_pcm_float_extensible_and_ancillary_chunks() {
             let after: Vec<_> = wav_chunks(&path)
                 .into_iter()
                 .filter(|chunk| {
-                    &chunk[..4] != b"id3 "
-                        && !(&chunk[..4] == b"LIST" && &chunk[8..12] == b"INFO")
+                    &chunk[..4] != b"id3 " && !(&chunk[..4] == b"LIST" && &chunk[8..12] == b"INFO")
                 })
                 .collect();
             assert_eq!(after, before);
@@ -339,10 +337,15 @@ fn wav_reader_limits_reads_and_seeks_to_riff() {
         .write_all(b"outside RIFF")
         .unwrap();
     let mut reader = super::super::wav::RiffReader::new(fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!(reader.seek(SeekFrom::End(0)).unwrap(), original.len() as u64);
+    assert_eq!(
+        reader.seek(SeekFrom::End(0)).unwrap(),
+        original.len() as u64
+    );
     assert!(reader.seek(SeekFrom::End(1)).is_err());
     assert!(reader.seek(SeekFrom::Current(1)).is_err());
-    assert!(reader.seek(SeekFrom::Start(original.len() as u64 + 1)).is_err());
+    assert!(reader
+        .seek(SeekFrom::Start(original.len() as u64 + 1))
+        .is_err());
     assert_eq!(reader.stream_position().unwrap(), original.len() as u64);
     assert_eq!(reader.read(&mut [0; 8]).unwrap(), 0);
     reader.rewind().unwrap();
@@ -492,13 +495,11 @@ fn locked_wav_failure_keeps_original_and_cleans_temporary_file() {
     drop(lock);
     assert!(result.is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    assert!(!fs::read_dir(path.parent().unwrap())
-        .unwrap()
-        .any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("locked.wav.")
-        }));
+    assert!(!fs::read_dir(path.parent().unwrap()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("locked.wav.")
+    }));
 }

@@ -126,7 +126,9 @@ impl TaskbarCreatedWatcher {
             let _ = UnregisterClassW(WINDOW_CLASS, Some(hinstance.into()));
         });
 
-        let thread_id = rx.recv().map_err(|e| anyhow!("Failed to get the thread ID: {e}"))?;
+        let thread_id = rx
+            .recv()
+            .map_err(|e| anyhow!("Failed to get the thread ID: {e}"))?;
 
         Ok(Self {
             thread_id: Some(thread_id),

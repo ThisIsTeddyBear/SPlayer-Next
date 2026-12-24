@@ -1,4 +1,3 @@
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -34,7 +33,9 @@ pub enum BackendError {
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => write!(f, "Native audio capture is not supported on this platform"),
+            Self::Unsupported => {
+                write!(f, "Native audio capture is not supported on this platform")
+            }
             Self::NoDevice => write!(f, "No audio capture device is available"),
             Self::PermissionDenied => write!(f, "Audio capture permission is required"),
             Self::CaptureFailed(msg) => write!(f, "{msg}"),
@@ -103,6 +104,8 @@ impl CaptureSink {
     }
 
     pub fn push_mono(&mut self, samples: &[f32]) {
+        let remaining = self.target_samples.saturating_sub(self.mono.len());
+        let samples = &samples[..samples.len().min(remaining)];
         for &s in samples {
             self.level_energy += (s as f64) * (s as f64);
             self.level_count += 1;
@@ -116,7 +119,9 @@ impl CaptureSink {
     }
 
     pub fn push_silence(&mut self, frames: usize) {
+        let frames = frames.min(self.target_samples.saturating_sub(self.mono.len()));
         for _ in 0..frames {
+            self.level_count += 1;
             self.level_pending += 1;
             if self.level_pending >= self.level_interval {
                 self.emit_level();
@@ -179,12 +184,18 @@ impl CaptureSink {
     }
 
     pub fn emit_done(&mut self, cancelled: bool) {
-        debug!(samples = self.mono.len(), "Capture complete; starting downsampling");
+        debug!(
+            samples = self.mono.len(),
+            "Capture complete; starting downsampling"
+        );
         let data = if cancelled {
             None
         } else {
             let mono_8k = downsample_mono(&self.mono, self.sample_rate, TARGET_SAMPLE_RATE);
-            info!(samples = mono_8k.len(), "Capture complete; returning 8 kHz PCM");
+            info!(
+                samples = mono_8k.len(),
+                "Capture complete; returning 8 kHz PCM"
+            );
             let mut bytes = Vec::with_capacity(mono_8k.len() * 4);
             for v in mono_8k {
                 bytes.extend_from_slice(&v.to_le_bytes());
@@ -235,4 +246,43 @@ fn downsample_mono(input: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {
         out.push(sum / count.max(1) as f32);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn capture_sink_limits_packets_to_the_remaining_duration() {
+        let mut sink = CaptureSink::new(Arc::new(|_| {}), 1_000, 100);
+
+        sink.push_mono(&[0.5; 75]);
+        sink.push_silence(100);
+        sink.push_mono(&[0.5; 100]);
+
+        assert!(sink.ready());
+        assert_eq!(sink.mono.len(), 100);
+        assert_eq!(&sink.mono[75..], &[0.0; 25]);
+    }
+
+    #[test]
+    fn mixed_silence_is_counted_in_rms() {
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let emitted = Arc::clone(&levels);
+        let mut sink = CaptureSink::new(
+            Arc::new(move |event| {
+                if let Some(level) = event.level {
+                    emitted.lock().unwrap().push(level);
+                }
+            }),
+            1_000,
+            100,
+        );
+
+        sink.push_mono(&[1.0; 50]);
+        sink.push_silence(50);
+
+        assert_eq!(*levels.lock().unwrap(), vec![0.5_f64.sqrt()]);
+    }
 }

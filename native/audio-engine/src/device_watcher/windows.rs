@@ -31,7 +31,9 @@ struct DeviceNotificationClient {
 
 impl DeviceNotificationClient {
     fn notify(&self, default_changed: bool) {
-        let _ = self.commands.try_send(WatchCommand::Changed(default_changed));
+        let _ = self
+            .commands
+            .try_send(WatchCommand::Changed(default_changed));
     }
 }
 
@@ -124,7 +126,9 @@ impl PlatformBackend for Backend {
                     match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                         Ok(enumerator) => enumerator,
                         Err(error) => {
-                            let _ = ready_tx.send(Err(format!("Failed to create the device enumerator: {error}")));
+                            let _ = ready_tx.send(Err(format!(
+                                "Failed to create the device enumerator: {error}"
+                            )));
                             return;
                         }
                     };
@@ -134,7 +138,9 @@ impl PlatformBackend for Backend {
                 .into();
 
                 if let Err(error) = enumerator.RegisterEndpointNotificationCallback(&client) {
-                    let _ = ready_tx.send(Err(format!("Failed to register device notifications: {error}")));
+                    let _ = ready_tx.send(Err(format!(
+                        "Failed to register device notifications: {error}"
+                    )));
                     return;
                 }
                 if ready_tx.send(Ok(())).is_err() {
@@ -164,7 +170,9 @@ impl PlatformBackend for Backend {
             }
             Err(error) => {
                 let _ = thread.join();
-                Err(anyhow!("Device watcher thread exited unexpectedly: {error}"))
+                Err(anyhow!(
+                    "Device watcher thread exited unexpectedly: {error}"
+                ))
             }
         }
     }
@@ -202,17 +210,26 @@ mod tests {
                 .OnDeviceStateChanged(PCWSTR::null(), DEVICE_STATE_ACTIVE)
                 .unwrap();
         }
-        assert!(matches!(receiver.try_recv(), Ok(WatchCommand::Changed(false))));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(WatchCommand::Changed(false))
+        ));
 
         unsafe {
             client.OnDeviceAdded(PCWSTR::null()).unwrap();
         }
-        assert!(matches!(receiver.try_recv(), Ok(WatchCommand::Changed(false))));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(WatchCommand::Changed(false))
+        ));
 
         unsafe {
             client.OnDeviceRemoved(PCWSTR::null()).unwrap();
         }
-        assert!(matches!(receiver.try_recv(), Ok(WatchCommand::Changed(false))));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(WatchCommand::Changed(false))
+        ));
 
         unsafe {
             client
@@ -239,6 +256,9 @@ mod tests {
                 .OnDefaultDeviceChanged(eRender, eConsole, PCWSTR::null())
                 .unwrap();
         }
-        assert!(matches!(receiver.try_recv(), Ok(WatchCommand::Changed(true))));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(WatchCommand::Changed(true))
+        ));
     }
 }
