@@ -150,7 +150,6 @@ impl AudioPlayer {
         })
     }
 
-    ///
     #[napi]
     pub async fn reinit_output(&self) -> Result<()> {
         info!("Reinitializing the audio output device");
@@ -164,6 +163,7 @@ impl AudioPlayer {
             on_failure,
             device_id,
             exclusive_audio,
+            fallback_token,
         ) = {
             let mut player = self.inner.lock();
             let position = player.position();
@@ -183,6 +183,9 @@ impl AudioPlayer {
                 on_failure,
                 device_id,
                 exclusive_audio,
+                player
+                    .load_token_handle()
+                    .load(std::sync::atomic::Ordering::Acquire),
             )
         };
 
@@ -313,18 +316,22 @@ impl AudioPlayer {
                     }
                     if let Some(src) = source {
                         let is_remote = src.starts_with("http://") || src.starts_with("https://");
-                        if let Err(e) = self.load(src, Some(was_playing)).await {
-                            if is_cancelled_napi_error(&e) {
-                                return Ok(());
-                            }
-                            if is_remote && !is_device_napi_error(&e) {
-                                self.inner.lock().emit_source_error();
-                                return Ok(());
-                            }
-                            return Err(e);
-                        }
+                        let loaded_token =
+                            match self.load_inner(src, Some(was_playing), Some(token)).await {
+                                Ok((_, loaded_token)) => loaded_token,
+                                Err(e) => {
+                                    if is_cancelled_napi_error(&e) {
+                                        return Ok(());
+                                    }
+                                    if is_remote && !is_device_napi_error(&e) {
+                                        self.inner.lock().emit_source_error();
+                                        return Ok(());
+                                    }
+                                    return Err(e);
+                                }
+                            };
                         if position > 0.0 {
-                            let _ = self.seek(position).await;
+                            let _ = self.seek_inner(position, Some(loaded_token)).await;
                         }
                     }
                     return Ok(());
@@ -343,18 +350,24 @@ impl AudioPlayer {
 
         if let Some(src) = fallback_source {
             let is_remote = src.starts_with("http://") || src.starts_with("https://");
-            if let Err(e) = self.load(src, Some(was_playing_fallback)).await {
-                if is_cancelled_napi_error(&e) {
-                    return Ok(());
+            let loaded_token = match self
+                .load_inner(src, Some(was_playing_fallback), Some(fallback_token))
+                .await
+            {
+                Ok((_, loaded_token)) => loaded_token,
+                Err(e) => {
+                    if is_cancelled_napi_error(&e) {
+                        return Ok(());
+                    }
+                    if is_remote && !is_device_napi_error(&e) {
+                        self.inner.lock().emit_source_error();
+                        return Ok(());
+                    }
+                    return Err(e);
                 }
-                if is_remote && !is_device_napi_error(&e) {
-                    self.inner.lock().emit_source_error();
-                    return Ok(());
-                }
-                return Err(e);
-            }
+            };
             if position > 0.0 {
-                let _ = self.seek(position).await;
+                let _ = self.seek_inner(position, Some(loaded_token)).await;
             }
             return Ok(());
         }
@@ -442,13 +455,40 @@ impl AudioPlayer {
         }
     }
 
-    ///
     #[napi]
     pub async fn load(
         &self,
         source: String,
         #[napi(ts_arg_type = "boolean")] auto_play: Option<bool>,
     ) -> Result<JsMusicMetadata> {
+        self.load_inner(source, auto_play, None)
+            .await
+            .map(|(metadata, _)| metadata)
+    }
+
+    async fn load_inner(
+        &self,
+        source: String,
+        auto_play: Option<bool>,
+        mut expected_token: Option<u64>,
+    ) -> Result<(JsMusicMetadata, u64)> {
+        loop {
+            let (metadata, token) = self
+                .load_attempt(&source, auto_play, expected_token)
+                .await?;
+            if let Some(metadata) = metadata {
+                return Ok((metadata, token));
+            }
+            expected_token = Some(token);
+        }
+    }
+
+    async fn load_attempt(
+        &self,
+        source: &str,
+        auto_play: Option<bool>,
+        expected_token: Option<u64>,
+    ) -> Result<(Option<JsMusicMetadata>, u64)> {
         use crate::shared::Shared;
 
         let auto_play = auto_play.unwrap_or(true);
@@ -469,6 +509,9 @@ impl AudioPlayer {
             tempo,
         ) = {
             let mut player = self.inner.lock();
+            if expected_token.is_some_and(|token| !player.is_load_token_current(token)) {
+                return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
+            }
             let (old_threads, token) = player.take_for_async_load(handle.clone());
             let output_generation = player.reserve_output_generation();
             let failure_callback = player.make_failure_callback(output_generation);
@@ -486,7 +529,7 @@ impl AudioPlayer {
             )
         };
 
-        let source_for_decoder = source.clone();
+        let source_for_decoder = source.to_owned();
         let inner = Arc::clone(&self.inner);
 
         let result = tokio::task::spawn_blocking(move || {
@@ -533,6 +576,9 @@ impl AudioPlayer {
                 if !player.is_load_token_current(token) {
                     return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
                 }
+                if !player.is_output_generation_current(output_generation) {
+                    return Ok((None, token));
+                }
                 player.stop();
                 return Err(error).into_napi();
             }
@@ -540,10 +586,17 @@ impl AudioPlayer {
 
         let returned_meta = {
             let mut player = self.inner.lock();
+            // 等待解码期间输出设备或独占模式可能已切换；重新准备当前音源以匹配最新输出格式。
+            if player.is_load_token_current(token)
+                && !player.is_output_generation_current(output_generation)
+            {
+                shared.stop();
+                return Ok((None, token));
+            }
             player
                 .commit_loaded(
                     token,
-                    &source,
+                    source,
                     auto_play,
                     crate::player::LoadedPlayback {
                         metadata,
@@ -557,7 +610,7 @@ impl AudioPlayer {
         };
 
         match returned_meta {
-            Some(meta) => Ok(Self::meta_to_js(meta)),
+            Some(meta) => Ok((Some(Self::meta_to_js(meta)), token)),
             None => Err(Error::from_reason(LOAD_SUPERSEDED_REASON)),
         }
     }
@@ -590,26 +643,35 @@ impl AudioPlayer {
 
     #[napi]
     pub async fn play(&self) -> Result<()> {
-        let (revival_source, position) = {
+        let (revival_source, position, token) = {
             let mut player = self.inner.lock();
             let pos = player.position();
             let src = player.play().into_napi()?;
-            (src, pos)
+            (
+                src,
+                pos,
+                player
+                    .load_token_handle()
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
         };
         if let Some(source) = revival_source {
             let is_remote = source.starts_with("http://") || source.starts_with("https://");
-            if let Err(e) = self.load(source, Some(true)).await {
-                if is_cancelled_napi_error(&e) {
-                    return Ok(());
+            let loaded_token = match self.load_inner(source, Some(true), Some(token)).await {
+                Ok((_, loaded_token)) => loaded_token,
+                Err(e) => {
+                    if is_cancelled_napi_error(&e) {
+                        return Ok(());
+                    }
+                    if is_remote {
+                        self.inner.lock().emit_source_error();
+                        return Ok(());
+                    }
+                    return Err(e);
                 }
-                if is_remote {
-                    self.inner.lock().emit_source_error();
-                    return Ok(());
-                }
-                return Err(e);
-            }
+            };
             if position > 0.0 {
-                let _ = self.seek(position).await;
+                let _ = self.seek_inner(position, Some(loaded_token)).await;
             }
         }
         Ok(())
@@ -630,9 +692,12 @@ impl AudioPlayer {
         self.inner.lock().stop();
     }
 
-    ///
     #[napi]
     pub async fn seek(&self, position: f64) -> Result<()> {
+        self.seek_inner(position, None).await
+    }
+
+    async fn seek_inner(&self, position: f64, expected_token: Option<u64>) -> Result<()> {
         use crate::shared::Shared;
 
         if !position.is_finite() || position < 0.0 {
@@ -644,6 +709,9 @@ impl AudioPlayer {
 
         let (take, load_token) = {
             let mut player = self.inner.lock();
+            if expected_token.is_some_and(|token| !player.is_load_token_current(token)) {
+                return Err(Error::from_reason(LOAD_SUPERSEDED_REASON));
+            }
             (player.take_for_async_seek(), player.load_token_handle())
         };
         let Some(take) = take else {
@@ -723,7 +791,7 @@ impl AudioPlayer {
                 }
                 if let Some(src) = current_source {
                     let is_remote = src.starts_with("http://") || src.starts_with("https://");
-                    if let Err(e) = self.load(src, Some(was_playing)).await {
+                    if let Err(e) = self.load_inner(src, Some(was_playing), Some(token)).await {
                         if is_remote && !is_cancelled_napi_error(&e) {
                             self.inner.lock().emit_source_error();
                         }
@@ -961,7 +1029,6 @@ impl AudioPlayer {
         }
     }
 
-    ///
     #[napi]
     pub fn get_selected_device_name(&self) -> Option<String> {
         self.inner.lock().selected_device().map(String::from)
@@ -995,5 +1062,35 @@ impl AudioPlayer {
     #[napi]
     pub fn get_pitch_sync(&self) -> bool {
         self.inner.lock().pitch_sync()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_operations_cannot_supersede_a_newer_load() {
+        let player = AudioPlayer::new().unwrap();
+        let (first, current) = {
+            let mut inner = player.inner.lock();
+            let (_, first) = inner.take_for_async_load(HttpCancelHandle::new());
+            let (_, current) = inner.take_for_async_load(HttpCancelHandle::new());
+            (first, current)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert!(matches!(
+                player.load_inner("unused.wav".into(), Some(true), Some(first)).await,
+                Err(ref error) if is_cancelled_napi_error(error)
+            ));
+            assert!(matches!(
+                player.seek_inner(1.0, Some(first)).await,
+                Err(ref error) if is_cancelled_napi_error(error)
+            ));
+        });
+        assert!(player.inner.lock().is_load_token_current(current));
     }
 }

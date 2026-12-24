@@ -1,5 +1,3 @@
-//!
-
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -106,7 +104,6 @@ enum OutputBackend {
     Exclusive(exclusive::ExclusiveConfig),
 }
 
-///
 pub struct AudioOutput {
     backend: OutputBackend,
     generation: u64,
@@ -229,7 +226,7 @@ impl AudioOutput {
         match &self.backend {
             OutputBackend::Shared { device, config } => {
                 let device = device.clone();
-                let config = config.clone();
+                let config = *config;
                 let on_failure = Arc::clone(&self.on_failure);
                 run_in_mta(move || {
                     build_typed_stream_for_format(
@@ -330,7 +327,6 @@ fn is_synthetic_default_device(name: &str) -> bool {
     cfg!(target_os = "linux") && matches!(name, "default_output" | "default_sink")
 }
 
-///
 fn find_device(host: &cpal::Host, selector: &str) -> Option<cpal::Device> {
     if let Ok(parsed) = selector.parse::<cpal::DeviceId>() {
         return host.device_by_id(&parsed);

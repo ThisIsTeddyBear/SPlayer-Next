@@ -144,7 +144,6 @@ impl InnerPlayer {
         Arc::clone(&self.tempo)
     }
 
-    ///
     pub fn take_for_async_seek(&mut self) -> Option<SeekTake> {
         self.decoder_thread.as_ref()?;
 
@@ -210,7 +209,6 @@ impl InnerPlayer {
         })
     }
 
-    ///
     pub fn commit_seeked(
         &mut self,
         token: u64,
@@ -268,7 +266,6 @@ impl InnerPlayer {
         Ok(true)
     }
 
-    ///
     pub fn commit_loaded(
         &mut self,
         token: u64,

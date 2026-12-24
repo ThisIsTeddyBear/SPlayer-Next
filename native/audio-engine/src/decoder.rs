@@ -65,7 +65,6 @@ impl OutputLimiter {
     }
 }
 
-///
 pub struct DecoderData {
     reader: AudioReader,
     player_resampler: Resampler,
@@ -107,7 +106,6 @@ fn run_decode_safely(shared: &Shared, decode: impl FnOnce()) {
 }
 
 impl DecoderData {
-    ///
     pub fn seek(&mut self, position_secs: f64) -> bool {
         let Ok(target) = Duration::try_from_secs_f64(position_secs) else {
             return false;
@@ -132,7 +130,6 @@ impl DecoderData {
     }
 }
 
-///
 pub fn prepare_decode(
     source: &str,
     cover_cache_dir: Option<&str>,
@@ -461,7 +458,6 @@ fn apply_normalization(
     *applied_gain = target_gain;
 }
 
-///
 fn open_source(
     source: &str,
     cancel_handle: HttpCancelHandle,

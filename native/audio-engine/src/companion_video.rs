@@ -124,8 +124,10 @@ fn recover_matched_sections(
         let audio_gap = &audio[audio_start..audio_start + gap_frames];
         let video_gap = &video[video_start..video_start + gap_frames];
         for (index, (audio_section, video_section)) in audio_gap
-            .chunks_exact(SECTION_FRAMES)
-            .zip(video_gap.chunks_exact(SECTION_FRAMES))
+            .as_chunks::<SECTION_FRAMES>()
+            .0
+            .iter()
+            .zip(video_gap.as_chunks::<SECTION_FRAMES>().0)
             .enumerate()
         {
             if section_matches(audio_section, video_section, MIN_RECHECK_MATCH) {

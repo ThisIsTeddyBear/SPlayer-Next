@@ -83,7 +83,7 @@ impl FftAnalyzer {
         let Some(mut buffer) = self.sample_buffer.try_lock() else {
             return;
         };
-        for pair in interleaved.chunks_exact(2) {
+        for pair in interleaved.as_chunks::<2>().0 {
             let write_pos = buffer.write_pos;
             buffer.left[write_pos] = pair[0];
             buffer.right[write_pos] = pair[1];

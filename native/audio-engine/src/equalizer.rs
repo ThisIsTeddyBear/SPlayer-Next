@@ -208,8 +208,8 @@ impl Equalizer {
         for frame in samples.chunks_exact_mut(channels) {
             for (channel, sample) in frame.iter_mut().enumerate() {
                 let mut value = *sample * preamp;
-                for band in 0..EQ_BAND_COUNT {
-                    value = self.filters[channel][band].process_sample(value);
+                for filter in &mut self.filters[channel] {
+                    value = filter.process_sample(value);
                 }
                 *sample = value;
             }

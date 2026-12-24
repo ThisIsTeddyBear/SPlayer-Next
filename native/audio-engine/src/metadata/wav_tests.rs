@@ -11,7 +11,7 @@ fn append_wav_chunk(path: &Path, id: &[u8; 4], payload: &[u8]) {
     chunk.extend_from_slice(id);
     chunk.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     chunk.extend_from_slice(payload);
-    if payload.len() % 2 != 0 {
+    if !payload.len().is_multiple_of(2) {
         chunk.push(0xa5);
     }
     let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
@@ -30,7 +30,7 @@ fn append_riff_info(path: &Path, fields: &[(&[u8; 4], &str)]) {
         info.extend_from_slice(&size.to_le_bytes());
         info.extend_from_slice(value.as_bytes());
         info.push(0);
-        if size % 2 != 0 {
+        if !size.is_multiple_of(2) {
             info.push(0);
         }
     }

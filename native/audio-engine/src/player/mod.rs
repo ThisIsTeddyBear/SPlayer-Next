@@ -112,6 +112,10 @@ impl InnerPlayer {
         self.output_generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    pub fn is_output_generation_current(&self, generation: u64) -> bool {
+        self.output_generation.load(Ordering::Acquire) == generation
+    }
+
     pub fn output_sample_rate(&self) -> u32 {
         self.output
             .as_ref()
@@ -177,6 +181,9 @@ impl InnerPlayer {
 
     pub fn set_output_device(&mut self, device_id: Option<String>) {
         info!(device = ?device_id, "Switching output device");
+        if self.selected_device != device_id {
+            self.reserve_output_generation();
+        }
         self.selected_device = device_id;
     }
 
@@ -188,6 +195,7 @@ impl InnerPlayer {
         if enabled == self.exclusive_audio {
             return;
         }
+        self.reserve_output_generation();
         self.exclusive_audio = enabled;
         if enabled {
             let equalizer_enabled = self.equalizer.lock().enabled();
@@ -369,7 +377,6 @@ impl InnerPlayer {
         self.stop_fft_timer();
     }
 
-    ///
     pub fn enter_paused_for_recovery(&mut self) {
         if self.state != PlayerState::Paused {
             self.state = PlayerState::Paused;
@@ -648,6 +655,21 @@ mod tests {
         player.stop();
         assert!(second.is_stopping());
         assert!(player.pending_shared.is_none());
+    }
+
+    #[test]
+    fn output_configuration_changes_invalidate_inflight_output() {
+        let mut player = InnerPlayer::new().unwrap();
+        let (_, token) = player.take_for_async_load(HttpCancelHandle::new());
+        let generation = player.reserve_output_generation();
+        player.set_output_device(Some("test-device".into()));
+        assert!(!player.is_output_generation_current(generation));
+        assert!(player.is_load_token_current(token));
+
+        let generation = player.reserve_output_generation();
+        player.set_exclusive_audio(true);
+        assert!(!player.is_output_generation_current(generation));
+        assert!(player.is_load_token_current(token));
     }
 
     #[test]

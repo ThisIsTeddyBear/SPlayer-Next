@@ -799,7 +799,7 @@ fn write_buffer(
                     frames as usize * channels as usize * 3,
                 )
             };
-            for value in output.chunks_exact_mut(3) {
+            for value in output.as_chunks_mut::<3>().0 {
                 let bytes = to_i24(source.next().unwrap_or(0.0) * gain).to_le_bytes();
                 value.copy_from_slice(&bytes[..3]);
             }

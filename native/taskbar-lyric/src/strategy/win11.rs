@@ -94,7 +94,8 @@ impl TaskbarStrategy for Win11Strategy {
             }
         }
 
-        let uia_bounds = if let Some(scanner) = self.scanner.as_ref() {
+        let uia_bounds = {
+            let scanner = self.scanner.as_ref()?;
             match scanner.scan_taskbar(self.h_taskbar) {
                 Ok(b) => b,
                 Err(_) => {
@@ -103,8 +104,6 @@ impl TaskbarStrategy for Win11Strategy {
                     return None;
                 }
             }
-        } else {
-            return None;
         };
 
         let is_centered = Self::is_taskbar_center_align();

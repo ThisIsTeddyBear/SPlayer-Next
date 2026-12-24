@@ -126,23 +126,22 @@ mod tests {
         let queue = Arc::new(Mutex::new(UpdateQueue::default()));
         queue.lock().unwrap().reset(true);
         let barrier = Arc::new(Barrier::new(4));
-        let producers: Vec<_> = (0..4)
-            .map(|producer| {
-                let queue = Arc::clone(&queue);
-                let barrier = Arc::clone(&barrier);
-                thread::spawn(move || {
-                    barrier.wait();
-                    (0..100)
-                        .filter(|index| {
-                            queue
-                                .lock()
-                                .unwrap()
-                                .push(timeline(f64::from(producer * 100 + index)))
-                        })
-                        .count()
-                })
-            })
-            .collect();
+        let mut producers = Vec::new();
+        for producer in 0..4 {
+            let queue = Arc::clone(&queue);
+            let barrier = Arc::clone(&barrier);
+            producers.push(thread::spawn(move || {
+                barrier.wait();
+                (0..100)
+                    .filter(|index| {
+                        queue
+                            .lock()
+                            .unwrap()
+                            .push(timeline(f64::from(producer * 100 + index)))
+                    })
+                    .count()
+            }));
+        }
         let scheduled: usize = producers.into_iter().map(|p| p.join().unwrap()).sum();
 
         assert_eq!(scheduled, 1);
@@ -165,6 +164,11 @@ mod tests {
             data: vec![2],
         })));
         assert_eq!(queue.pop_cover().unwrap().data, vec![2]);
+        assert!(!queue.request_cover(Some(CoverRequest {
+            generation: old,
+            cover_generation: 3,
+            data: vec![3],
+        })));
 
         let disabled = queue.reset(false);
         assert_ne!(disabled, old);
