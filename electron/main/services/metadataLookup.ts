@@ -624,12 +624,18 @@ const appleYear = (releaseDate: string | undefined): number | undefined => {
 };
 
 const searchApple = async (keyword: string): Promise<MetadataCandidate[]> => {
-  const body = await requestAppleJson<AppleLookupResponse>("/search", {
-    term: keyword,
-    entity: "song",
-    media: "music",
-    limit: "10",
-  });
+  const fetchStorefront = (country: string): Promise<AppleLookupResponse> =>
+    requestAppleJson<AppleLookupResponse>("/search", {
+      term: keyword,
+      entity: "song",
+      media: "music",
+      limit: "10",
+      country,
+    });
+
+  // 印度区优先，空结果时回退到美区
+  let body = await fetchStorefront("in");
+  if ((body.results ?? []).length === 0) body = await fetchStorefront("us");
 
   return (body.results ?? [])
     .filter((item) => item.wrapperType === "track" && item.kind === "song")
@@ -652,12 +658,19 @@ const searchApple = async (keyword: string): Promise<MetadataCandidate[]> => {
 };
 
 const getAppleDetail = async (id: string): Promise<MetadataCandidateDetail> => {
-  const body = await requestAppleJson<AppleLookupResponse>("/lookup", {
-    id,
-    entity: "song",
-  });
-  const results = body.results ?? [];
-  const track = results.find((item) => item.wrapperType === "track");
+  const fetchStorefront = (country: string): Promise<AppleLookupResponse> =>
+    requestAppleJson<AppleLookupResponse>("/lookup", {
+      id,
+      entity: "song",
+      country,
+    });
+
+  let results = (await fetchStorefront("in")).results ?? [];
+  let track = results.find((item) => item.wrapperType === "track");
+  if (!track) {
+    results = (await fetchStorefront("us")).results ?? [];
+    track = results.find((item) => item.wrapperType === "track");
+  }
   if (!track) return {};
 
   const album = results.find((item) => item.wrapperType === "collection");
