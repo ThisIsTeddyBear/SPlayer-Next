@@ -572,6 +572,109 @@ const getSpotifyDetail = async (id: string): Promise<MetadataCandidateDetail> =>
   };
 };
 
+interface AppleTrackResult {
+  wrapperType?: string;
+  kind?: string;
+  trackId?: number;
+  collectionId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionArtistName?: string;
+  collectionName?: string;
+  releaseDate?: string;
+  trackNumber?: number;
+  discNumber?: number;
+  trackTimeMillis?: number;
+  primaryGenreName?: string;
+  artworkUrl100?: string;
+}
+
+interface AppleLookupResponse {
+  resultCount?: number;
+  results?: AppleTrackResult[];
+}
+
+const APPLE_ARTWORK_SIZE = 3000;
+const APPLE_CANDIDATE_ARTWORK_SIZE = 300;
+
+const requestAppleJson = async <T>(path: string, params: Record<string, string>): Promise<T> => {
+  const response = await fetchWithProxy(
+    `https://itunes.apple.com${path}?${new URLSearchParams(params).toString()}`,
+    {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": USER_AGENT,
+      },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    },
+  );
+  if (!response.ok) throw new Error(`Apple metadata request failed: HTTP ${response.status}`);
+  return (await response.json()) as T;
+};
+
+/** 替换 artworkUrl100 的尺寸段，Apple 图片服务最大提供 3000x3000 */
+const appleArtwork = (url: string | undefined, size: number): string | undefined => {
+  if (!url) return undefined;
+  return url.replace(/\/\d+x\d+bb\.(\w+)$/i, `/${size}x${size}bb.$1`);
+};
+
+const appleYear = (releaseDate: string | undefined): number | undefined => {
+  const match = releaseDate?.match(/^(\d{4})/);
+  return match ? Number(match[1]) : undefined;
+};
+
+const searchApple = async (keyword: string): Promise<MetadataCandidate[]> => {
+  const body = await requestAppleJson<AppleLookupResponse>("/search", {
+    term: keyword,
+    entity: "song",
+    media: "music",
+    limit: "10",
+  });
+
+  return (body.results ?? [])
+    .filter((item) => item.wrapperType === "track" && item.kind === "song")
+    .map((item): MetadataCandidate | null => {
+      if (!item.trackId || !item.trackName) return null;
+
+      return {
+        provider: "apple",
+        id: String(item.trackId),
+        title: item.trackName,
+        artist: item.artistName ?? "",
+        album: item.collectionName,
+        albumArtist: item.collectionArtistName,
+        year: appleYear(item.releaseDate),
+        durationMs: item.trackTimeMillis,
+        coverUrl: appleArtwork(item.artworkUrl100, APPLE_CANDIDATE_ARTWORK_SIZE),
+      };
+    })
+    .filter((candidate): candidate is MetadataCandidate => candidate !== null);
+};
+
+const getAppleDetail = async (id: string): Promise<MetadataCandidateDetail> => {
+  const body = await requestAppleJson<AppleLookupResponse>("/lookup", {
+    id,
+    entity: "song",
+  });
+  const results = body.results ?? [];
+  const track = results.find((item) => item.wrapperType === "track");
+  if (!track) return {};
+
+  const album = results.find((item) => item.wrapperType === "collection");
+
+  return {
+    title: track.trackName,
+    artist: track.artistName,
+    album: track.collectionName ?? album?.collectionName,
+    albumArtist: track.collectionArtistName,
+    genre: track.primaryGenreName ?? album?.primaryGenreName,
+    year: appleYear(album?.releaseDate) ?? appleYear(track.releaseDate),
+    trackNumber: track.trackNumber,
+    discNumber: track.discNumber,
+    coverUrl: appleArtwork(track.artworkUrl100 ?? album?.artworkUrl100, APPLE_ARTWORK_SIZE),
+  };
+};
+
 /* -------------------------------------------------------------------------- */
 /* Public service                                                             */
 /* -------------------------------------------------------------------------- */
@@ -583,6 +686,7 @@ export const searchMetadata = async (query: MetadataSearchQuery): Promise<Metada
 
   const keyword = `${title} ${artist}`.trim();
 
+  if (query.provider === "apple") return searchApple(keyword);
   if (query.provider === "spotify") return searchSpotify(keyword);
   return searchNetease(keyword);
 };
@@ -591,6 +695,7 @@ export const getMetadataDetail = async (
   provider: MetadataProvider,
   id: string,
 ): Promise<MetadataCandidateDetail> => {
+  if (provider === "apple") return getAppleDetail(id);
   if (provider === "spotify") return getSpotifyDetail(id);
   if (provider !== "netease") return {};
 

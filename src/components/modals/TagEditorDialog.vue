@@ -211,8 +211,9 @@ const applyCoverToAlbum = async (): Promise<void> => {
 };
 
 /** 在线匹配平台，初始值跟随搜索页偏好，命名与搜索页同源 */
-const matchProvider = ref<MetadataProvider>("spotify");
+const matchProvider = ref<MetadataProvider>("apple");
 const providerOptions: { value: MetadataProvider; label: string }[] = [
+  { value: "apple", label: "Apple Music" },
   { value: "spotify", label: "Spotify" },
   { value: "netease", label: "NCM" },
 ];

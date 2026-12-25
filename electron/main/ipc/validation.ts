@@ -15,7 +15,7 @@ const booleanChannels = new Set([
   "player:setFftEnabled",
 ]);
 
-const metadataProviders = new Set(["spotify", "netease"]);
+const metadataProviders = new Set(["apple", "spotify", "netease"]);
 
 /** 在进入原生绑定或配置层前拒绝无效的基础输入。 */
 export const validateIpcArgs = (channel: string, args: unknown[]): void => {

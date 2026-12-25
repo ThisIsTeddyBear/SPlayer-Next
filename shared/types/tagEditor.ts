@@ -1,6 +1,6 @@
 import type { Track } from "./player";
 
-export type MetadataProvider = "spotify" | "netease";
+export type MetadataProvider = "apple" | "spotify" | "netease";
 
 export interface MetadataSearchQuery {
   provider: MetadataProvider;
