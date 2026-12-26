@@ -5,7 +5,6 @@ import type {
   AutoDjRankingContext,
   AutoDjScoreBreakdown,
   CamelotKey,
-  TrackAnalysis,
 } from "../types/autoDj";
 import { getModeProfile } from "./autoDjModes";
 import { camelotCompatibility } from "./camelot";

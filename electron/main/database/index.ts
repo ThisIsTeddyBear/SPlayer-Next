@@ -310,12 +310,13 @@ export const initDatabase = (): void => {
 
   `);
   // 旧版本分析缓存表没有摘要列和索引，启动时按需补齐
-  const analysisColumns = db.prepare("PRAGMA table_info(auto_dj_analysis)").all() as {
+  const analysisDb = db;
+  const analysisColumns = analysisDb.prepare("PRAGMA table_info(auto_dj_analysis)").all() as {
     name: string;
   }[];
   const ensureAnalysisColumn = (name: string, definition: string): void => {
     if (analysisColumns.some((column) => column.name === name)) return;
-    db.exec(`ALTER TABLE auto_dj_analysis ADD COLUMN ${name} ${definition}`);
+    analysisDb.exec(`ALTER TABLE auto_dj_analysis ADD COLUMN ${name} ${definition}`);
   };
   ensureAnalysisColumn("bpm", "REAL");
   ensureAnalysisColumn("bpm_confidence", "REAL");
