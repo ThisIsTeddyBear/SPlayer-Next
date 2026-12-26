@@ -334,7 +334,7 @@ impl AnalysisExtractor {
             })
             .collect();
         let window_frames =
-            ((sample_rate as f32 * WINDOW_DURATION_SECS) / HOP_SIZE as f32).round().max(1) as usize;
+            ((sample_rate as f32 * WINDOW_DURATION_SECS) / HOP_SIZE as f32).round().max(1.0) as usize;
         Self {
             sample_rate,
             window,
@@ -401,8 +401,6 @@ impl AnalysisExtractor {
         let mut flat_count = 0_u32;
         let onset_min_bin = (ONSET_MIN_FREQ / bin_hz).ceil() as usize;
         let onset_max_bin = ((ONSET_MAX_FREQ / bin_hz).floor() as usize).min(half - 1);
-        let chroma_min_bin = (CHROMA_MIN_FREQ / bin_hz).ceil() as usize;
-        let chroma_max_bin = ((CHROMA_MAX_FREQ / bin_hz).floor() as usize).min(half - 1);
 
         for bin in 1..=half {
             let mag = self.fft_buffer[bin].norm();

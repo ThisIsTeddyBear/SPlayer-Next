@@ -6,6 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
 use tracing::{debug, info, warn};
 
+#[cfg(target_os = "windows")]
 use crate::decoder;
 use crate::error::{AudioErrorKind, AudioResultExt};
 #[cfg(target_os = "windows")]

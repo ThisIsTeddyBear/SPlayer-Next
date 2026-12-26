@@ -50,7 +50,7 @@ let armed = false;
 let masterVolume = 1;
 let ignoreNativeEvents = false;
 const deckMeta: [DeckMeta | null, DeckMeta | null] = [null, null];
-let activeSlot: 0 | 1 = 0;
+let activeSlot = 0;
 
 const fail = (error: unknown) => {
   if (error) playerLog.error("Auto DJ error:", error);

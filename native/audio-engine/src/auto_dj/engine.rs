@@ -1464,7 +1464,8 @@ impl DjEngine {
                 handle.cancel();
             }
         }
-        if let Some(tx) = core.cmd_tx.as_ref() {
+        let tx = core.cmd_tx.clone();
+        if let Some(tx) = tx {
             let epoch = core.next_epoch;
             core.next_epoch += 1;
             let _ = tx.send(MixCommand::ClearAutomation { epoch });
@@ -1574,18 +1575,20 @@ impl DjEngine {
             tempo: core.decks[slot].tempo,
         };
         let active_duration = core.decks[active].duration_ms;
-        EngineStatusData {
+        let transition_kind = core.monitor_shared.lock().transition_kind.clone();
+        let status = EngineStatusData {
             state: state.to_string(),
             active_deck: active,
             phase,
             position_ms: telemetry.position_ms(active),
             duration_ms: active_duration,
             transition_progress: telemetry.progress(),
-            transition_kind: core.monitor_shared.lock().transition_kind.clone(),
+            transition_kind,
             active_track_id: core.decks[active].track_id.clone(),
             deck_a: deck_status(0),
             deck_b: deck_status(1),
-        }
+        };
+        status
     }
 
     pub fn position_ms(&self) -> f64 {

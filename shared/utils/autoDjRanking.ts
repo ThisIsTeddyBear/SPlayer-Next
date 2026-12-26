@@ -245,9 +245,13 @@ export const rankCandidates = (
       breakdown.energy * weights.energy +
       breakdown.genre * weights.genre +
       breakdown.preference * weights.preference;
-    const reasons = [bpm.reason, harmonic.reason, energy.reason, genre.reason, preference.reason].filter(
-      Boolean,
-    );
+    const reasons = [
+      bpm.reason,
+      harmonic.reason,
+      energy.reason,
+      genre.reason,
+      ...preference.reason.split(","),
+    ].filter(Boolean);
     ranked.push({
       track: candidate.track,
       queueIndex: candidate.queueIndex,
