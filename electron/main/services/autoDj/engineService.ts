@@ -10,7 +10,14 @@ import type {
   AutoDjTransitionRequest,
   DjDeckId,
 } from "@shared/types/autoDj";
-import type { Artist, LoadOptions, LoadResult, PlayerStatus, Track } from "@shared/types/player";
+import type {
+  Artist,
+  LoadOptions,
+  LoadResult,
+  PlayerStatus,
+  Track,
+  TrackDetail,
+} from "@shared/types/player";
 import { getCoverCacheDir } from "@main/utils/config";
 import { formatArtists, artistNames, parseAlbum, parseArtists } from "@main/utils/metadata";
 import { fetchBytes } from "@main/utils/fetchBytes";
@@ -43,7 +50,25 @@ interface DeckMeta {
   durationMs: number;
   gain: number;
   tempo: number;
+  detail?: TrackDetail;
 }
+
+const toTrackDetail = (
+  metadata: import("@splayer/audio-engine").JsMusicMetadata,
+): TrackDetail => ({
+  quality: {
+    sampleRate: metadata.originalSampleRate,
+    channels: metadata.channels,
+    bitsPerSample: metadata.bitsPerSample,
+    bitRate: metadata.bitRate,
+    codec: metadata.codec,
+  },
+  embeddedLyric: metadata.embeddedLyric,
+  externalLyrics: metadata.externalLyrics.map((lyric) => ({
+    format: lyric.format as TrackDetail["externalLyrics"][number]["format"],
+    path: lyric.path,
+  })),
+});
 
 let nativeEngine: NativeEngine | null = null;
 let armed = false;
@@ -84,6 +109,7 @@ const mapNativeEvent = (raw: import("@splayer/audio-engine").JsAutoDjEvent): Aut
     outgoingTrackId: raw.outgoingTrackId,
     incomingTrackId: raw.incomingTrackId,
     track: meta?.track,
+    detail: meta?.detail,
   };
 };
 
@@ -286,6 +312,7 @@ export const enable = async (
     deckMeta[slot] = {
       ...meta,
       durationMs: Math.round(metadata.duration * 1000) || meta.durationMs,
+      detail: toTrackDetail(metadata),
     };
     deckMeta[1] = null;
     activeSlot = 0;
@@ -346,6 +373,7 @@ export const disable = async (): Promise<
         isPlaying: rawHandoff.isPlaying,
         trackId: rawHandoff.trackId,
         track: meta?.track,
+        detail: meta?.detail,
       };
     }
     engine.stop();
@@ -370,6 +398,7 @@ export const disable = async (): Promise<
             durationMs: Math.round(metadata.duration * 1000) || handoff.durationMs,
             gain: 1,
             tempo: 1,
+            detail: handoff.detail ?? toTrackDetail(metadata),
           },
           handoff.isPlaying,
         );
@@ -378,6 +407,7 @@ export const disable = async (): Promise<
     sendToMain("autoDj:event", {
       type: "disabled",
       track: handoff?.track,
+      detail: handoff?.detail,
       source: handoff?.source,
       positionMs: handoff?.positionMs,
       activeDeck: handoff?.deck,
@@ -415,6 +445,7 @@ export const loadDeck = async (
       durationMs,
       gain: payload.gain ?? 1,
       tempo: payload.tempo ?? 1,
+      detail: toTrackDetail(metadata),
     };
     return { success: true };
   } catch (error) {
@@ -441,6 +472,7 @@ export const prepareNext = async (
       activate: false,
       coverCacheDir: getCoverCacheDir(),
     });
+    const detail = toTrackDetail(metadata);
     deckMeta[slot] = {
       track: payload.track,
       trackId: payload.trackId ?? payload.track?.id,
@@ -448,8 +480,9 @@ export const prepareNext = async (
       durationMs: Math.round(metadata.duration * 1000) || payload.track?.duration || 0,
       gain: payload.gain,
       tempo: payload.tempo,
+      detail,
     };
-    return { success: true, data: { deck: nextDeck } };
+    return { success: true, data: { deck: nextDeck, detail } };
   } catch (error) {
     if (nextDeck && nativeEngine) {
       const active = nativeEngine.getStatus().activeDeck;
@@ -693,6 +726,7 @@ export const loadCurrentTrack = async (
     if (!isCurrentPlaybackLoad(seq)) return { success: false, error: "LOAD_SUPERSEDED" };
     activeSlot = slotOf(targetSlot);
     const durationMs = Math.round(metadata.duration * 1000);
+    const detail = toTrackDetail(metadata);
     const deck: DeckMeta = {
       track: authoritative ?? undefined,
       trackId: authoritative?.id,
@@ -700,6 +734,7 @@ export const loadCurrentTrack = async (
       durationMs,
       gain: 1,
       tempo: 1,
+      detail,
     };
     deckMeta[slotOf(targetSlot)] = deck;
     if (autoPlay) {
@@ -725,22 +760,9 @@ export const loadCurrentTrack = async (
     }
     applyDeckMedia(deck, autoPlay);
     broadcastStatus(autoPlay ? "playing" : "paused", 0, durationMs);
-    const quality = {
-      sampleRate: metadata.originalSampleRate,
-      channels: metadata.channels,
-      bitsPerSample: metadata.bitsPerSample,
-      bitRate: metadata.bitRate,
-      codec: metadata.codec,
-    };
+    const quality = detail.quality;
     const data: LoadResult = {
-      detail: {
-        quality,
-        embeddedLyric: metadata.embeddedLyric,
-        externalLyrics: metadata.externalLyrics.map((lyric) => ({
-          format: lyric.format as LoadResult["detail"]["externalLyrics"][number]["format"],
-          path: lyric.path,
-        })),
-      },
+      detail,
       mediaInfo: {
         title: metadata.title || displayTitle,
         artists: displayArtists,

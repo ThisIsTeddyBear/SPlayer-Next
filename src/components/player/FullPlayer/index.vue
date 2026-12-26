@@ -16,6 +16,7 @@ import { useProgressLyric } from "@/composables/useProgressLyric";
 import Lyrics from "@/components/player/Lyrics/index.vue";
 import AMLLLyrics from "@/components/player/Lyrics/AMLLLyrics.vue";
 import PlaylistPickerDialog from "@/components/modals/PlaylistPickerDialog.vue";
+import AutoDjFullPlayerBanner from "./AutoDjFullPlayerBanner.vue";
 import PlayerVideoStage from "./PlayerVideoStage.vue";
 import PlayerVideoLyrics from "./PlayerVideoLyrics.vue";
 import { useWindowControls } from "@/composables/useWindowControls";
@@ -398,6 +399,8 @@ const toggleLyric = (): void => {
             <WindowControls cover />
           </div>
         </div>
+        <!-- Auto DJ 状态 -->
+        <AutoDjFullPlayerBanner :hidden="immersive && !isVideoMode" />
         <!-- 主区域 -->
         <div class="player-main-area absolute top-14 inset-x-0 bottom-20">
           <!-- 左侧 -->

@@ -13,6 +13,7 @@ import { useLibraryStore } from "@/stores/library";
 import * as queue from "@/stores/queue";
 import * as fm from "./fm";
 import * as playback from "@/services/playback";
+import { takeAutoDjPreviousIndex } from "@/services/autoDj/history";
 import * as lyricLoader from "@/services/lyric/loader";
 import * as coverLoader from "@/services/coverLoader";
 import * as abLoop from "@/services/abLoop";
@@ -864,6 +865,17 @@ export const prevTrack = async (): Promise<void> => {
   const status = useStatusStore();
   if (status.fmMode) return;
   if (queue.queueLength.value === 0) return;
+  // Auto DJ 可能跨队列索引选曲，返回实际混出曲目而非简单 index - 1
+  const autoDjPrevious = takeAutoDjPreviousIndex(
+    status.currentTrack?.id,
+    queue.queue.value,
+  );
+  if (autoDjPrevious !== null) {
+    status.playIndex = autoDjPrevious;
+    announceTrackTransition("skip");
+    await loadTrack(status.currentTrack, status.currentPlaybackContext, true, -1);
+    return;
+  }
   status.playIndex = status.playIndex > 0 ? status.playIndex - 1 : queue.queueLength.value - 1;
   announceTrackTransition("skip");
   await loadTrack(status.currentTrack, status.currentPlaybackContext, true, -1);

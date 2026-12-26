@@ -1,4 +1,4 @@
-import type { Track } from "@shared/types/player";
+import type { Track, TrackDetail } from "@shared/types/player";
 import type {
   AutoDjCandidate,
   AutoDjEvent,
@@ -27,6 +27,7 @@ import {
   getCachedTrackAnalysis,
   hashString,
 } from "./analysis";
+import { clearAutoDjTransitionHistory, pushAutoDjTransitionHistory } from "./history";
 
 const MAX_RANK_CANDIDATES = 10;
 const MAX_ANALYZE_CANDIDATES = 4;
@@ -125,16 +126,17 @@ const adoptTrack = (
   source: string,
   analysis: TrackAnalysis | null,
   positionMs = 0,
+  detail: TrackDetail | null = null,
 ): void => {
   const status = useStatusStore();
   const media = useMediaStore();
   const resolvedIndex = queue.findTrackIndex(track.id);
   const index = resolvedIndex !== -1 ? resolvedIndex : queueIndex;
   if (index >= 0) status.playIndex = index;
-  media.setTrack(toRaw(track));
+  media.setTrack(toRaw(track), detail ?? undefined);
   media.setPlaybackContext(queue.getQueueItem(index >= 0 ? index : status.playIndex)?.context);
   lyricLoader.beginLoad();
-  void lyricLoader.loadForTrack(null);
+  void lyricLoader.loadForTrack(detail);
   void coverLoader.loadCoverForTrack(track);
   status.currentSource = source;
   status.trackLoading = false;
@@ -324,6 +326,7 @@ const performSchedule = async (): Promise<void> => {
         analysis: target.analysis,
         plan: finalPlan,
         source: targetSource,
+        detail: prepared.data.detail ?? null,
       };
       store.upcoming = upcoming;
       store.phase = "armed";
@@ -432,10 +435,21 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       const upcoming = store.upcoming;
       const track = event.track ?? upcoming?.track;
       if (track) {
+        const outgoing = status.currentTrack;
+        if (outgoing && outgoing.id !== track.id) {
+          pushAutoDjTransitionHistory(outgoing.id, track.id);
+        }
         const source = upcoming?.source ?? status.currentSource ?? "";
         const analysis = upcoming?.analysis ?? null;
         const index = upcoming?.queueIndex ?? status.playIndex;
-        adoptTrack(track, index, source, analysis, event.positionMs ?? 0);
+        adoptTrack(
+          track,
+          index,
+          source,
+          analysis,
+          event.positionMs ?? 0,
+          event.detail ?? upcoming?.detail ?? null,
+        );
       }
       store.clearRuntime();
       scheduleDebounced();
@@ -466,13 +480,15 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       store.enabled = false;
       store.engineActive = false;
       store.clearRuntime();
+      clearAutoDjTransitionHistory();
       if (event.track) {
         const index = queue.findTrackIndex(event.track.id);
         if (index >= 0) status.playIndex = index;
-        media.setTrack(toRaw(event.track));
+        const detail = event.detail ?? null;
+        media.setTrack(toRaw(event.track), detail ?? undefined);
         media.setPlaybackContext(queue.getQueueItem(status.playIndex)?.context);
         lyricLoader.beginLoad();
-        void lyricLoader.loadForTrack(null);
+        void lyricLoader.loadForTrack(detail);
         void coverLoader.loadCoverForTrack(event.track);
         if (event.source) status.currentSource = event.source;
         if (typeof event.positionMs === "number") {
@@ -494,6 +510,7 @@ const disableRuntime = async (): Promise<void> => {
   store.engineActive = false;
   store.phase = "idle";
   store.upcoming = null;
+  clearAutoDjTransitionHistory();
   ++scheduleToken;
   if (rescheduleTimer) {
     clearTimeout(rescheduleTimer);
@@ -506,10 +523,11 @@ const disableRuntime = async (): Promise<void> => {
       if (handoff.track) {
         const index = queue.findTrackIndex(handoff.track.id);
         if (index >= 0) status.playIndex = index;
-        media.setTrack(toRaw(handoff.track));
+        const detail = handoff.detail ?? null;
+        media.setTrack(toRaw(handoff.track), detail ?? undefined);
         media.setPlaybackContext(queue.getQueueItem(status.playIndex)?.context);
         lyricLoader.beginLoad();
-        void lyricLoader.loadForTrack(null);
+        void lyricLoader.loadForTrack(detail);
         void coverLoader.loadCoverForTrack(handoff.track);
         status.currentSource = handoff.source;
         status.position = handoff.positionMs;

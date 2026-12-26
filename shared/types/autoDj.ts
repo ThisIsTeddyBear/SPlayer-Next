@@ -1,4 +1,4 @@
-import type { Track } from "./player";
+import type { Track, TrackDetail } from "./player";
 
 /** 分析缓存数据结构版本，结构调整时递增 */
 export const AUTO_DJ_ANALYSIS_SCHEMA_VERSION = 1;
@@ -188,6 +188,7 @@ export interface AutoDjPrepareNextRequest {
 
 export interface AutoDjPrepareNextResult {
   deck: DjDeckId;
+  detail: TrackDetail;
 }
 
 export type AutoDjEnginePhase = "idle" | "playing" | "mixing" | "ended";
@@ -223,6 +224,7 @@ export interface AutoDjHandoff {
   isPlaying: boolean;
   trackId?: string;
   track?: Track;
+  detail?: TrackDetail;
 }
 
 export type AutoDjEventType =
@@ -250,6 +252,7 @@ export interface AutoDjEvent {
   incomingTrackId?: string;
   source?: string;
   track?: Track;
+  detail?: TrackDetail;
   error?: string;
 }
 
@@ -317,6 +320,7 @@ export interface AutoDjUpcomingState {
   analysis: TrackAnalysis | null;
   plan: AutoDjTransitionPlan | null;
   source: string;
+  detail: TrackDetail | null;
 }
 
 export interface AutoDjRuntimeState {

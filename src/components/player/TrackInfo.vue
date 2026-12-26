@@ -77,7 +77,7 @@ const isArtistLinkable = (artist: Artist): boolean => {
         <div class="flex items-center gap-1 min-w-0">
           <SMarquee
             fit
-            class="min-w-0"
+            class="min-w-12 flex-auto"
             :class="
               compact ? 'font-medium text-sm leading-tight' : 'font-bold text-base leading-snug'
             "
