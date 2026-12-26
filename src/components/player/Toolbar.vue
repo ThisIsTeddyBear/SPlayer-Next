@@ -3,6 +3,7 @@ import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
 import { useAutoDjStore } from "@/stores/autoDj";
+import { mixNow } from "@/services/autoDj/controller";
 import * as player from "@/core/player";
 import IconLucideDisc3 from "~icons/lucide/disc-3";
 import IconLucideSliders from "~icons/lucide/sliders-horizontal";
@@ -68,6 +69,24 @@ const autoCloseOpen = ref(false);
 const abLoopOpen = ref(false);
 const fmModeOpen = ref(false);
 const autoDjOpen = ref(false);
+
+const mixing = computed(() => autoDj.phase === "mixing");
+const canMix = computed(
+  () =>
+    autoDj.engineActive &&
+    autoDj.phase === "armed" &&
+    !!autoDj.upcoming?.plan &&
+    status.isPlaying,
+);
+const mixProgress = computed(() => Math.round(autoDj.transitionProgress * 100));
+const mixTitle = computed(() => {
+  let title = t("autoDj.idle");
+  if (mixing.value) title = `${t("autoDj.mixing")} · ${mixProgress.value}%`;
+  else if (canMix.value) title = t("autoDj.mixNow");
+  else if (autoDj.phase === "armed") title = t("autoDj.resumeToMix");
+  else if (autoDj.phase === "preparing") title = t("autoDj.preparing");
+  return autoDj.upcoming ? `${title} · ${autoDj.upcoming.track.title}` : title;
+});
 
 const moreMenuItems = computed<DropdownMenuItem[]>(() => [
   { key: "audioInfo", label: t("quality.outputInfo"), icon: IconLucideAudioWaveform },
@@ -164,6 +183,33 @@ const onMoreMenuSelect = (key: string): void => {
           <IconLucideDisc3 />
         </template>
       </SButton>
+      <div v-if="autoDj.enabled" class="shrink-0" :title="mixTitle">
+        <SButton
+          :type="cover ? 'cover' : 'primary'"
+          :variant="canMix ? 'filled' : 'secondary'"
+          round
+          ripple
+          strong
+          size="small"
+          class="relative overflow-hidden w-20 tabular-nums"
+          :style="mixing ? { opacity: 1 } : undefined"
+          :disabled="!canMix"
+          :loading="autoDj.mixPending"
+          :aria-label="mixTitle"
+          @click="mixNow"
+        >
+          <template #icon>
+            <IconLucideAudioWaveform />
+          </template>
+          {{ mixing ? `${mixProgress}%` : t("autoDj.mixShort") }}
+          <span
+            v-if="mixing"
+            aria-hidden="true"
+            class="absolute bottom-0 left-0 h-0.75 bg-current transition-[width] duration-200 motion-reduce:transition-none"
+            :style="{ width: `${mixProgress}%` }"
+          />
+        </SButton>
+      </div>
       <!-- 私人 FM 模式调整 -->
       <SButton
         v-if="status.fmMode"

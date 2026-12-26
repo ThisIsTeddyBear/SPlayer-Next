@@ -10,6 +10,11 @@ import type {
   AutoDjTransitionPlan,
 } from "../types/autoDj";
 
+import { selectMixCues } from "./autoDjCues";
+import { camelotCompatibility } from "./camelot";
+
+export { alignToDownbeat, alignToPhrase, vocalActivityAt, vocalOverlapScore } from "./autoDjCues";
+
 const VALID_BARS: TransitionBars[] = [2, 4, 8, 16];
 const DEFAULT_BPM = 120;
 const BEAT_CONFIDENCE_MIN = 0.35;
@@ -38,45 +43,11 @@ const gridUsable = (grid: BeatGrid | null | undefined, confidence: number): grid
   Number.isFinite(grid.bpm) &&
   grid.bpm >= 30 &&
   grid.bpm <= 300 &&
+  Number.isFinite(grid.beatIntervalMs) &&
   grid.beatIntervalMs > 0 &&
+  grid.confidence >= BEAT_CONFIDENCE_MIN &&
   Number.isFinite(grid.firstBeatMs) &&
   confidence >= BEAT_CONFIDENCE_MIN;
-
-/** 读取分析中指定时间点的演唱活动强度（0..1） */
-export const vocalActivityAt = (analysis: TrackAnalysis | null, ms: number): number => {
-  if (!analysis) return 0;
-  let best = 0;
-  for (const segment of analysis.vocal.segments) {
-    if (ms >= segment.startMs && ms <= segment.endMs) {
-      best = Math.max(best, segment.activity);
-    }
-  }
-  return Math.max(0, Math.min(1, best));
-};
-
-/** 计算指定窗口与另一窗口重叠的演唱强度，用于避免人声叠唱 */
-export const vocalOverlapScore = (
-  outgoing: TrackAnalysis | null,
-  outgoingStartMs: number,
-  incoming: TrackAnalysis | null,
-  incomingStartMs: number,
-  outputDurationMs: number,
-  incomingTempoRatio = 1,
-): number => {
-  if (!outgoing || !incoming || outputDurationMs <= 0) return 0;
-  const step = 250;
-  let sum = 0;
-  let count = 0;
-  for (let elapsed = 0; elapsed < outputDurationMs; elapsed += step) {
-    const outActivity = vocalActivityAt(outgoing, outgoingStartMs + elapsed);
-    const inActivity = vocalActivityAt(incoming, incomingStartMs + elapsed * incomingTempoRatio);
-    if (outActivity > 0.35 && inActivity > 0.35) {
-      sum += Math.min(outActivity, inActivity);
-    }
-    count++;
-  }
-  return count > 0 ? sum / count : 0;
-};
 
 /** 将半速/倍速归一化到与参考 BPM 最近的倍率 */
 export const foldBpmToReference = (
@@ -188,152 +159,6 @@ export const alignToBeat = (grid: BeatGrid, targetMs: number, offsetBeats = 0): 
   return Math.max(0, base + beats * interval);
 };
 
-/** 获取给定时间之后最近的小节强拍 */
-export const alignToDownbeat = (grid: BeatGrid, targetMs: number): number => {
-  const interval = grid.beatIntervalMs;
-  const barMs = interval * Math.max(1, grid.beatsPerBar || 4);
-  if (!Number.isFinite(barMs) || barMs <= 0) return Math.max(0, targetMs);
-  const base = grid.downbeatFirstBeatMs >= 0 ? grid.downbeatFirstBeatMs : grid.firstBeatMs;
-  const index = Math.ceil((targetMs - base) / barMs - 1e-6);
-  return Math.max(0, base + index * barMs);
-};
-
-/** 获取给定时间之后最近的乐句边界（默认 4 小节） */
-export const alignToPhrase = (
-  grid: BeatGrid,
-  targetMs: number,
-  phraseBars = 4,
-): number => {
-  const beatsPerBar = Math.max(1, grid.beatsPerBar || 4);
-  const phraseMs = grid.beatIntervalMs * beatsPerBar * phraseBars;
-  if (!Number.isFinite(phraseMs) || phraseMs <= 0) return Math.max(0, targetMs);
-  const base = grid.downbeatFirstBeatMs >= 0 ? grid.downbeatFirstBeatMs : grid.firstBeatMs;
-  // base 对齐到第一个强拍，乐句从第一个强拍起算
-  const index = Math.ceil((targetMs - base) / phraseMs - 1e-6);
-  return Math.max(0, base + index * phraseMs);
-};
-
-const selectIncomingStart = (
-  grid: BeatGrid | null,
-  outgoing: TrackAnalysis | null,
-  incoming: TrackAnalysis | null,
-  mixStartMs: number,
-  fadeDurationMs: number,
-  incomingDurationMs: number,
-  tempoRatio: number,
-  phraseBars: number,
-): number => {
-  if (!incomingDurationMs && !incoming) return 0;
-  const duration = incomingDurationMs || incoming?.durationMs || 0;
-  const maxCue = duration > 0 ? Math.min(duration * 0.35, 45000) : 30000;
-  const candidates = new Set<number>();
-  candidates.add(0);
-  if (grid) {
-    const base = grid.downbeatFirstBeatMs >= 0 ? grid.downbeatFirstBeatMs : grid.firstBeatMs;
-    const stepMs = grid.beatIntervalMs * (grid.beatsPerBar || 4) * Math.max(1, phraseBars);
-    if (stepMs > 0 && Number.isFinite(stepMs)) {
-      for (let i = 0; i < 64; i++) {
-        const cursor = base + i * stepMs;
-        if (cursor > maxCue) break;
-        candidates.add(Math.max(0, cursor));
-      }
-    }
-    candidates.add(Math.max(0, grid.firstBeatMs));
-    candidates.add(Math.max(0, grid.downbeatFirstBeatMs));
-  } else {
-    for (let ms = 0; ms <= maxCue; ms += 2000) candidates.add(ms);
-  }
-
-  let best = 0;
-  let bestScore = Number.POSITIVE_INFINITY;
-  const maxPositionPenalty = Math.max(1, maxCue);
-  for (const candidate of candidates) {
-    if (candidate > maxCue) continue;
-    const overlap = vocalOverlapScore(
-      outgoing,
-      mixStartMs,
-      incoming,
-      candidate,
-      fadeDurationMs,
-      tempoRatio,
-    );
-    const positionPenalty = (candidate / maxPositionPenalty) * 0.35;
-    const vocalPenalty = overlap * 2.4;
-    const score = vocalPenalty + positionPenalty;
-    if (score < bestScore - 1e-9) {
-      bestScore = score;
-      best = candidate;
-    }
-  }
-  return Math.max(0, best);
-};
-
-const selectMixStart = (
-  durationMs: number,
-  fadeDurationMs: number,
-  current: TrackAnalysis | null,
-  next: TrackAnalysis | null,
-  grid: BeatGrid | null,
-  phraseBars: number,
-  incomingRatio: number,
-): { mixStartMs: number; phraseAligned: boolean } => {
-  const safeDuration = durationMs > 0 ? durationMs : fadeDurationMs + 1000;
-  const latestStart = Math.max(0, safeDuration - fadeDurationMs);
-  const outroStart = current?.structure.outroStartMs;
-  const halfPoint = safeDuration * 0.5;
-  let ideal = Number.isFinite(outroStart) ? Math.max(outroStart as number, halfPoint) : latestStart;
-  if (safeDuration - ideal < fadeDurationMs) ideal = latestStart;
-  ideal = Math.max(0, Math.min(ideal, latestStart));
-
-  if (!grid) {
-    return { mixStartMs: ideal, phraseAligned: false };
-  }
-
-  const phraseMs = grid.beatIntervalMs * (grid.beatsPerBar || 4) * Math.max(1, phraseBars);
-  const candidates = new Set<number>();
-  candidates.add(Math.max(0, Math.min(latestStart, ideal)));
-  if (phraseMs > 0 && Number.isFinite(phraseMs)) {
-    const first = Math.max(0, alignToPhrase(grid, Math.max(0, ideal - phraseMs), phraseBars));
-    for (let i = 0; i < 16; i++) {
-      const pos = first + i * phraseMs;
-      if (pos > latestStart + grid.beatIntervalMs * 0.5) break;
-      candidates.add(Math.max(0, Math.min(latestStart, pos)));
-    }
-  }
-  if (phraseBars > 4) {
-    const coarseFirst = Math.max(0, alignToPhrase(grid, Math.max(0, ideal - phraseMs * 2), phraseBars));
-    for (let i = 0; i < 8; i++) {
-      const pos = coarseFirst + i * phraseMs;
-      if (pos > latestStart + grid.beatIntervalMs * 0.5) break;
-      candidates.add(Math.max(0, Math.min(latestStart, pos)));
-    }
-  }
-  candidates.add(Math.max(0, Math.min(latestStart, alignToDownbeat(grid, ideal))));
-  candidates.add(Math.max(0, Math.min(latestStart, alignToBeat(grid, ideal))));
-
-  let best = ideal;
-  let bestScore = Number.POSITIVE_INFINITY;
-  let bestPhraseAligned = false;
-  const tolerance = Math.max(phraseMs, 1);
-  for (const candidate of candidates) {
-    const distancePenalty = Math.abs(candidate - ideal) / tolerance;
-    const overlap = vocalOverlapScore(current, candidate, next, 0, fadeDurationMs, incomingRatio);
-    const phraseAligned =
-      phraseMs > 0 &&
-      Math.abs(((candidate - (grid.downbeatFirstBeatMs >= 0 ? grid.downbeatFirstBeatMs : 0)) % phraseMs)) <
-        grid.beatIntervalMs * 0.25;
-    const phraseBonus = phraseAligned ? -0.35 : 0;
-    const earlyPenalty = candidate < halfPoint ? (halfPoint - candidate) / Math.max(1, safeDuration) : 0;
-    const score = distancePenalty + overlap * 1.8 + phraseBonus + earlyPenalty * 2;
-    if (score < bestScore - 1e-9) {
-      bestScore = score;
-      best = candidate;
-      bestPhraseAligned = phraseAligned;
-    }
-  }
-  return { mixStartMs: Math.max(0, Math.min(latestStart, best)), phraseAligned: bestPhraseAligned };
-};
-
 const loudnessGain = (analysis: TrackAnalysis | null): number => {
   const lufs = analysis?.loudnessLufs;
   if (typeof lufs !== "number" || !Number.isFinite(lufs) || lufs < -70 || lufs > 0) return 1;
@@ -355,7 +180,9 @@ export interface PlanTransitionInput {
   nextAnalysis: TrackAnalysis | null;
   currentDurationMs: number;
   nextDurationMs: number;
-  settings: Pick<AutoDjSettings, "transitionBars" | "beatMatching" | "harmonicMixing">;
+  currentPositionMs?: number;
+  settings: Pick<AutoDjSettings, "transitionBars" | "beatMatching" | "harmonicMixing"> &
+    Partial<Pick<AutoDjSettings, "trackLength">>;
   profile: AutoDjModeProfile;
   outgoingDeck: DjDeckId;
   incomingDeck: DjDeckId;
@@ -408,37 +235,34 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     };
   }
 
-  const outGrid = currentAnalysis?.beatGrid ?? null;
-  const inGrid = nextAnalysis?.beatGrid ?? null;
-  const canBeatMatch =
-    settings.beatMatching &&
-    gridUsable(outGrid, currentAnalysis?.bpmConfidence ?? 0) &&
-    gridUsable(inGrid, nextAnalysis?.bpmConfidence ?? 0);
-  const tempo = canBeatMatch && outGrid && inGrid
-    ? computeTempoRatio(outGrid.bpm, inGrid.bpm)
+  const trackLength = settings.trackLength ?? "full";
+  const outGrid = gridUsable(currentAnalysis?.beatGrid, currentAnalysis?.bpmConfidence ?? 0)
+    ? currentAnalysis.beatGrid
     : null;
+  const inGrid = gridUsable(nextAnalysis?.beatGrid, nextAnalysis?.bpmConfidence ?? 0)
+    ? nextAnalysis.beatGrid
+    : null;
+  const tempo =
+    settings.beatMatching && outGrid && inGrid ? computeTempoRatio(outGrid.bpm, inGrid.bpm) : null;
 
   let kind: TransitionKind = "gapless";
   if (forceKind) {
     kind = forceKind;
-  } else if (canBeatMatch && tempo) {
+  } else if (tempo) {
     kind = "beatmatched";
-  } else if (currentAnalysis || nextAnalysis) {
+  } else if (currentAnalysis || nextAnalysis || trackLength === "quick") {
     kind = "crossfade";
   } else {
     kind = "gapless";
   }
   if (kind === "beatmatched" && !tempo) kind = "crossfade";
 
-  const useBeatGrid = kind === "beatmatched" ? outGrid : null;
   const tempoRatio = kind === "beatmatched" && tempo ? tempo.ratio : 1;
-  const referenceBpm =
-    outGrid?.bpm && outGrid.bpm > 0
-      ? outGrid.bpm
-      : nextAnalysis?.bpm && nextAnalysis.bpm > 0
-        ? nextAnalysis.bpm
-        : DEFAULT_BPM;
+  const referenceBpm = outGrid?.bpm ?? inGrid?.bpm ?? DEFAULT_BPM;
 
+  const positionMs = normalizeDuration(input.currentPositionMs);
+  const remainingMs = outgoingDurationMs - positionMs;
+  if (remainingMs <= 0) kind = "gapless";
   if (kind === "gapless") {
     const mixStartMs = outgoingDurationMs > 0 ? Math.max(0, outgoingDurationMs - 120) : 0;
     return {
@@ -472,82 +296,58 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     currentAnalysis,
     outgoingDurationMs,
   );
-  const barMs = barDurationMs(referenceBpm);
-  let transitionDurationMs = bars * barMs;
-  if (outgoingDurationMs > 0) {
-    transitionDurationMs = Math.min(transitionDurationMs, outgoingDurationMs * 0.5);
+  const barMs = barDurationMs(referenceBpm, outGrid?.beatsPerBar);
+  if (settings.transitionBars === "auto") {
+    const keyClash =
+      settings.harmonicMixing &&
+      currentAnalysis?.key &&
+      nextAnalysis?.key &&
+      currentAnalysis.keyConfidence >= 0.5 &&
+      nextAnalysis.keyConfidence >= 0.5 &&
+      camelotCompatibility(currentAnalysis.key.camelot, nextAnalysis.key.camelot) < 0.3;
+    // 无法同步节拍或调性冲突时，缩短两首歌同时发声的时间。
+    if (keyClash || (trackLength === "quick" && kind === "crossfade")) bars = 2;
+    else if (trackLength === "quick" || (kind === "crossfade" && bars > 4)) bars = 4;
+    // 短曲目和临近结尾的跳转应优先保留完整小节，避免过渡占据大半首歌。
+    const available = Math.min(
+      outgoingDurationMs * (trackLength === "full" || outgoingDurationMs < 45_000 ? 0.2 : 0.4),
+      incomingDurationMs > 0 ? (incomingDurationMs * 0.5) / tempoRatio : Infinity,
+      remainingMs,
+    );
+    while (bars > MIN_LIVE_BARS && bars * barMs > available) bars = stepBars(bars, -1);
   }
+  let transitionDurationMs = Math.min(bars * barMs, outgoingDurationMs * 0.5, remainingMs);
   if (incomingDurationMs > 0) {
     transitionDurationMs = Math.min(transitionDurationMs, (incomingDurationMs * 0.5) / tempoRatio);
   }
   transitionDurationMs = Math.max(0, transitionDurationMs);
 
-  const phraseBars = profile.preferredBars >= 8 ? 8 : 4;
-  const { mixStartMs, phraseAligned } = useBeatGrid
-    ? selectMixStart(
-        outgoingDurationMs,
-        transitionDurationMs,
-        currentAnalysis,
-        nextAnalysis,
-        useBeatGrid,
-        phraseBars,
-        tempoRatio,
-      )
-    : {
-        mixStartMs: Math.max(
-          0,
-          Math.min(
-            outgoingDurationMs > 0 ? outgoingDurationMs - transitionDurationMs : 0,
-            Math.max(
-              outgoingDurationMs * 0.5,
-              currentAnalysis?.structure.outroStartMs ?? outgoingDurationMs - transitionDurationMs,
-            ),
-          ),
-        ),
-        phraseAligned: false,
-      };
-
-  const incomingGrid = inGrid;
-  const incomingStartMs = selectIncomingStart(
-    incomingGrid,
-    currentAnalysis,
-    nextAnalysis,
-    mixStartMs,
-    transitionDurationMs,
-    incomingDurationMs,
+  const cueInput = {
+    current: currentAnalysis,
+    next: nextAnalysis,
+    durationMs: outgoingDurationMs,
+    nextDurationMs: incomingDurationMs,
+    positionMs,
     tempoRatio,
-    phraseBars,
-  );
-
-  let overlap = vocalOverlapScore(
-    currentAnalysis,
-    mixStartMs,
-    nextAnalysis,
-    incomingStartMs,
-    transitionDurationMs,
-    tempoRatio,
-  );
+    trackLength,
+    mode: profile.id,
+    phraseBars: trackLength === "quick" || profile.preferredBars < 8 ? 4 : 8,
+    outGrid,
+    inGrid,
+  };
+  let cues = selectMixCues({ ...cueInput, fadeMs: transitionDurationMs });
   // 自动模式下优先缩短重叠的人声段，保留用户指定的小节数。
-  if (settings.transitionBars === "auto" && overlap > 0.12) {
-    while (bars > 2) {
-      const shorterBars = bars === 16 ? 8 : bars === 8 ? 4 : 2;
-      const shorterMs = shorterBars * barMs;
-      if (shorterMs >= transitionDurationMs) break;
-      const shorterOverlap = vocalOverlapScore(
-        currentAnalysis,
-        mixStartMs,
-        nextAnalysis,
-        incomingStartMs,
-        shorterMs,
-        tempoRatio,
-      );
-      if (shorterOverlap > overlap + 1e-9) break;
-      bars = shorterBars;
-      transitionDurationMs = shorterMs;
-      overlap = shorterOverlap;
-      if (overlap <= 0.12) break;
-    }
+  while (settings.transitionBars === "auto" && cues.overlap > 0.12 && bars > 2) {
+    const shorterBars = stepBars(bars, -1);
+    const shorterMs = shorterBars * barMs;
+    if (shorterMs >= transitionDurationMs) break;
+    const shorter = selectMixCues({ ...cueInput, fadeMs: shorterMs });
+    if (shorter.overlap > cues.overlap + 1e-9) break;
+    bars = shorterBars;
+    transitionDurationMs = shorterMs;
+    cues = shorter;
   }
+  const { mixStartMs, incomingStartMs, phraseAligned, overlap } = cues;
   const vocalDucking = overlap > 0.12;
   const fadeCurveExponent = fadeExponentFor(currentAnalysis, nextAnalysis);
   const restoreTempoMs =

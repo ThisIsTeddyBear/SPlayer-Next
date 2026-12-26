@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BeatGrid, TrackAnalysis } from "../types/autoDj";
+import { parseMusicalKey } from "./camelot";
 import { getModeProfile } from "./autoDjModes";
 import {
   alignToBeat,
@@ -291,5 +292,128 @@ describe("planTransition", () => {
       incomingDeck: "b",
     });
     expect(plan.fallbackChain).toEqual(["beatmatched", "crossfade", "gapless", "normal"]);
+  });
+});
+
+describe("Auto DJ track length", () => {
+  const settings = {
+    transitionBars: "auto",
+    beatMatching: true,
+    harmonicMixing: true,
+    trackLength: "quick",
+  } as const;
+  const currentAnalysis = makeAnalysis({
+    structure: {
+      ...makeAnalysis().structure,
+      sections: [32_000, 96_000].map((startMs) => ({
+        type: "chorus",
+        startMs,
+        endMs: startMs + 16_000,
+        energy: 0.9,
+        vocalActivity: 0.8,
+      })),
+    },
+  });
+  const input = {
+    currentAnalysis,
+    nextAnalysis: currentAnalysis,
+    currentDurationMs: 180_000,
+    nextDurationMs: 180_000,
+    settings,
+    profile: getModeProfile("smart"),
+    outgoingDeck: "a",
+    incomingDeck: "b",
+  } as const;
+
+  it("keeps Full Track near the outro and exits after different hooks for shorter sets", () => {
+    const full = planTransition({ ...input, settings: { ...settings, trackLength: "full" } });
+    const smart = planTransition({ ...input, settings: { ...settings, trackLength: "smart" } });
+    const quick = planTransition(input);
+    expect(full.mixStartMs).toBeGreaterThanOrEqual(144_000);
+    expect(smart.mixStartMs).toBe(112_000);
+    expect(quick.mixStartMs).toBe(48_000);
+    expect(quick.phraseAligned).toBe(true);
+    expect(quick.transitionBars).toBe(4);
+    expect(quick.incomingStartMs + quick.transitionDurationMs).toBe(32_000);
+  });
+
+  it("honors a manual two-bar blend and shifts the incoming cue to keep the hook on time", () => {
+    const plan = planTransition({ ...input, settings: { ...settings, transitionBars: 2 } });
+    expect(plan.transitionDurationMs).toBe(4000);
+    expect(plan.incomingStartMs).toBe(28_000);
+  });
+
+  it("avoids overlapping lead vocals even when an incoming hook would fit", () => {
+    const vocal = { confidence: 0.9, segments: [{ startMs: 0, endMs: 180_000, activity: 1 }] };
+    const plan = planTransition({
+      ...input,
+      currentAnalysis: { ...currentAnalysis, vocal },
+      nextAnalysis: {
+        ...currentAnalysis,
+        vocal: { confidence: 0.9, segments: [{ startMs: 18_000, endMs: 45_000, activity: 1 }] },
+      },
+    });
+    expect(plan.incomingStartMs).toBe(0);
+    expect(plan.vocalDucking).toBe(false);
+  });
+
+  it("leaves playback time after seeking past a hook and fits the remaining audio", () => {
+    const plan = planTransition({ ...input, currentPositionMs: 125_000 });
+    expect(plan.mixStartMs).toBeGreaterThanOrEqual(133_000);
+    const late = planTransition({ ...input, currentPositionMs: 178_000 });
+    expect(late.mixStartMs).toBeGreaterThanOrEqual(178_000);
+    expect(late.mixStartMs + late.transitionDurationMs).toBeLessThanOrEqual(180_000);
+  });
+
+  it("lets Chill play longer than Party when both have clean phrases", () => {
+    const clean = {
+      ...input,
+      currentAnalysis: makeAnalysis(),
+      settings: { ...settings, trackLength: "smart" },
+    } as const;
+    const party = planTransition({ ...clean, profile: getModeProfile("party") });
+    const chill = planTransition({ ...clean, profile: getModeProfile("chill") });
+    expect(chill.mixStartMs).toBeGreaterThan(party.mixStartMs);
+    expect(chill.transitionBars).toBeGreaterThan(party.transitionBars);
+  });
+
+  it("limits automatic overlap for clashing keys when harmonic mixing is enabled", () => {
+    const clash = {
+      ...input,
+      currentAnalysis: makeAnalysis({ key: parseMusicalKey("8A") }),
+      nextAnalysis: makeAnalysis({ key: parseMusicalKey("2A") }),
+    };
+    expect(planTransition(clash).transitionBars).toBe(2);
+    const disabled = planTransition({ ...clash, settings: { ...settings, harmonicMixing: false } });
+    expect(disabled.transitionBars).toBe(4);
+  });
+
+  it("keeps short tracks near the end and avoids a blind Smart Cut", () => {
+    const short = planTransition({ ...input, currentDurationMs: 40_000 });
+    expect(short.mixStartMs).toBe(32_000);
+    const full = planTransition({
+      ...input,
+      currentDurationMs: 40_000,
+      profile: getModeProfile("chill"),
+      settings: { ...settings, trackLength: "full" },
+    });
+    expect(full.transitionBars).toBe(4);
+    expect(full.mixStartMs).toBe(32_000);
+    const uncertain = makeAnalysis({ beatGrid: null, bpmConfidence: 0 });
+    const smart = planTransition({
+      ...input,
+      currentAnalysis: uncertain,
+      settings: { ...settings, trackLength: "smart" },
+    });
+    expect(smart.mixStartMs).toBeGreaterThanOrEqual(144_000);
+  });
+
+  it("uses a short unsynced fade for Quick Mix only when the track length is known", () => {
+    const unknown = { ...input, currentAnalysis: null, nextAnalysis: null };
+    const quick = planTransition(unknown);
+    expect(quick.kind).toBe("crossfade");
+    expect(quick.transitionBars).toBe(2);
+    expect(quick.mixStartMs).toBe(54_000);
+    expect(planTransition({ ...unknown, currentDurationMs: 0 }).kind).toBe("gapless");
   });
 });

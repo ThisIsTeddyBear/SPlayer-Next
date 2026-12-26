@@ -106,6 +106,8 @@ export type AutoDjMode = "smart" | "party" | "chill" | "energy" | "discovery";
 
 export type EnergyDirection = "auto" | "rise" | "fall";
 
+export type TrackLengthMode = "full" | "smart" | "quick";
+
 export type TransitionBars = 2 | 4 | 8 | 16;
 
 export type TransitionDurationSetting = "auto" | TransitionBars;
@@ -113,6 +115,7 @@ export type TransitionDurationSetting = "auto" | TransitionBars;
 export interface AutoDjSettings {
   enabled: boolean;
   mode: AutoDjMode;
+  trackLength: TrackLengthMode;
   transitionBars: TransitionDurationSetting;
   beatMatching: boolean;
   harmonicMixing: boolean;

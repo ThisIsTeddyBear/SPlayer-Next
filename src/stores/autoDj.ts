@@ -6,12 +6,14 @@ import type {
   AutoDjSettings,
   AutoDjUpcomingState,
   TrackAnalysis,
+  TrackLengthMode,
   TransitionDurationSetting,
 } from "@shared/types/autoDj";
 
 export const useAutoDjStore = defineStore("autoDj", () => {
   const enabled = ref(false);
   const mode = ref<AutoDjMode>("smart");
+  const trackLength = ref<TrackLengthMode>("full");
   const transitionBars = ref<TransitionDurationSetting>("auto");
   const beatMatching = ref(true);
   const harmonicMixing = ref(true);
@@ -26,11 +28,13 @@ export const useAutoDjStore = defineStore("autoDj", () => {
   const currentAnalysis = shallowRef<TrackAnalysis | null>(null);
   const upcoming = shallowRef<AutoDjUpcomingState | null>(null);
   const transitionProgress = ref(0);
+  const mixPending = ref(false);
   const error = ref<string | null>(null);
 
   const settings = computed<AutoDjSettings>(() => ({
     enabled: enabled.value,
     mode: mode.value,
+    trackLength: trackLength.value,
     transitionBars: transitionBars.value,
     beatMatching: beatMatching.value,
     harmonicMixing: harmonicMixing.value,
@@ -46,6 +50,7 @@ export const useAutoDjStore = defineStore("autoDj", () => {
   return {
     enabled,
     mode,
+    trackLength,
     transitionBars,
     beatMatching,
     harmonicMixing,
@@ -58,6 +63,7 @@ export const useAutoDjStore = defineStore("autoDj", () => {
     currentAnalysis,
     upcoming,
     transitionProgress,
+    mixPending,
     error,
     settings,
     clearRuntime,
@@ -65,6 +71,14 @@ export const useAutoDjStore = defineStore("autoDj", () => {
 }, {
   persist: {
     storage: localStorage,
-    pick: ["enabled", "mode", "transitionBars", "beatMatching", "harmonicMixing", "energyDirection"],
+    pick: [
+      "enabled",
+      "mode",
+      "trackLength",
+      "transitionBars",
+      "beatMatching",
+      "harmonicMixing",
+      "energyDirection",
+    ],
   },
 });

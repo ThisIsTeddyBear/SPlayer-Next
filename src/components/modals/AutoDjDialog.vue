@@ -5,6 +5,7 @@ import { AUTO_DJ_MODE_LIST } from "@shared/utils/autoDjModes";
 import { useAutoDjStore } from "@/stores/autoDj";
 import { queue } from "@/stores/queue";
 import { useStatusStore } from "@/stores/status";
+import { formatTime } from "@/utils/time";
 import { lockNextTrack, mixNow, setEnabled } from "@/services/autoDj/controller";
 
 defineProps<{ open: boolean }>();
@@ -17,6 +18,7 @@ const toggling = ref(false);
 const status = useStatusStore();
 const query = ref("");
 const directions = ["auto", "rise", "fall"] as const;
+const lengths = ["full", "smart", "quick"] as const;
 const choices = computed(() => {
   const filter = query.value.trim().toLowerCase();
   const result: SSelectOption[] = [];
@@ -119,6 +121,15 @@ const setTransition = (value: TransitionDurationSetting): void => {
               </template>
             </span>
           </div>
+          <div
+            v-if="store.phase === 'armed' && store.upcoming.plan?.transitionDurationMs"
+            class="tabular-nums"
+          >
+            {{ t("autoDj.cuePreview", {
+              exit: formatTime(store.upcoming.plan.mixStartMs),
+              entry: formatTime(store.upcoming.plan.incomingStartMs),
+            }) }}
+          </div>
           <div v-if="compatibility.length" class="flex flex-wrap gap-2 tabular-nums">
             {{ t("autoDj.compatibility") }}
             <span v-for="item in compatibility" :key="item.label">
@@ -130,6 +141,7 @@ const setTransition = (value: TransitionDurationSetting): void => {
             size="small"
             type="primary"
             :disabled="!status.isPlaying"
+            :loading="store.mixPending"
             @click="mixNow"
           >
             {{ t("autoDj.mixNow") }}
@@ -185,6 +197,26 @@ const setTransition = (value: TransitionDurationSetting): void => {
             {{ t(`autoDj.modes.${mode}`) }}
           </SButton>
         </div>
+      </div>
+
+      <div class="flex flex-col gap-2.5">
+        <span class="text-sm text-on-surface">{{ t("autoDj.trackLength") }}</span>
+        <div class="grid grid-cols-3 gap-1">
+          <SButton
+            v-for="length in lengths"
+            :key="length"
+            :type="store.trackLength === length ? 'primary' : 'default'"
+            :variant="store.trackLength === length ? 'secondary' : 'ghost'"
+            :aria-pressed="store.trackLength === length"
+            size="small"
+            @click="store.trackLength = length"
+          >
+            {{ t(`autoDj.lengths.${length}`) }}
+          </SButton>
+        </div>
+        <span class="text-xs text-on-surface-variant">
+          {{ t(`autoDj.lengthTips.${store.trackLength}`) }}
+        </span>
       </div>
 
       <div class="flex flex-col gap-2.5">

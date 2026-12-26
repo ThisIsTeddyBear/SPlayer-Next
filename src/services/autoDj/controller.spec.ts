@@ -33,12 +33,14 @@ const tracks: Track[] = ["a", "b", "c"].map((id) => ({
 }));
 let emit: (event: AutoDjEvent) => void;
 let failed: string;
+let nativePositionMs: number;
 let plans: AutoDjTransitionRequest[];
 
 beforeEach(async () => {
   vi.useFakeTimers();
   setActivePinia(createPinia());
   plans = [];
+  nativePositionMs = 30000;
   failed = "";
   queueEntries.value = tracks.map((track) => ({ track }));
   const status = useStatusStore();
@@ -57,7 +59,7 @@ beforeEach(async () => {
       analyze: ok,
       getStatus: async () => ({
         success: true,
-        data: { activeDeck: "a", phase: "playing", activeTrackId: "a", positionMs: 30000 },
+        data: { activeDeck: "a", phase: "playing", activeTrackId: "a", positionMs: nativePositionMs },
       }),
       prepareNext: async ({ trackId }: { trackId: string }) => ({
         success: trackId !== failed,
@@ -109,6 +111,17 @@ describe("Auto DJ controller", () => {
     expect(plans).toHaveLength(1);
   });
 
+  it("ignores duplicate Mix Now requests from multiple controls", async () => {
+    const store = useAutoDjStore();
+    lockNextTrack("c");
+    await vi.advanceTimersByTimeAsync(200);
+    const first = mixNow();
+    expect(store.mixPending).toBe(true);
+    await Promise.all([first, mixNow()]);
+    expect(plans).toHaveLength(2);
+    expect(store.mixPending).toBe(false);
+  });
+
   it("keeps the displayed track and replans after a late seek", async () => {
     const store = useAutoDjStore();
     lockNextTrack("c");
@@ -140,6 +153,16 @@ describe("Auto DJ controller", () => {
     expect(calls).toBe(1);
     await fetchSummariesForTracks([tracks[1]]);
     expect(useAutoDjStore().analyzed).toBe(0);
+  });
+
+  it("schedules Quick Mix ahead of the native playback position without analysis", async () => {
+    nativePositionMs = 120000;
+    useAutoDjStore().trackLength = "quick";
+    lockNextTrack("c");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(plans[0].kind).toBe("crossfade");
+    expect(plans[0].mixStartMs).toBeGreaterThan(nativePositionMs);
+    expect(plans[0].mixStartMs).toBeLessThan(150000);
   });
 
   it("adopts a gapless handoff without a preceding mixing event", async () => {

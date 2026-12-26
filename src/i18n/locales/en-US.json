@@ -164,6 +164,8 @@
     "energy": "Energy",
     "compatibility": "Match",
     "mixNow": "Mix now",
+    "mixShort": "Mix",
+    "resumeToMix": "Resume playback to mix",
     "ready": "{count} of {total} analyzed",
     "lock": "Lock next track",
     "unlock": "Unlock",
@@ -180,6 +182,18 @@
     "archiveError": "Could not access saved sets",
     "enableTip": "Analyze audio and mix the next track automatically with beat and key matching",
     "mode": "Mixing mode",
+    "trackLength": "Track length",
+    "lengths": {
+      "full": "Full Track",
+      "smart": "Smart Cut",
+      "quick": "Quick Mix"
+    },
+    "lengthTips": {
+      "full": "Let each song play through to its outro.",
+      "smart": "Look for a clean exit after a chorus or during a vocal break around mid-song.",
+      "quick": "Play shorter sections and bring in the next hook sooner."
+    },
+    "cuePreview": "Mix at {exit} · Next track starts at {entry}",
     "modes": {
       "smart": "Smart Mix",
       "party": "Party",

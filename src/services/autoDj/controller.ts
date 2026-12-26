@@ -421,17 +421,6 @@ const performSchedule = async (): Promise<void> => {
     return;
   }
 
-  const engineStatus = await window.api.autoDj.getStatus();
-  if (token !== scheduleToken) return;
-  if (!engineStatus.success || !engineStatus.data) {
-    store.phase = "idle";
-    return;
-  }
-  if (engineStatus.data.phase === "mixing") return;
-  const outgoingDeck = engineStatus.data.activeDeck;
-  const profile = getModeProfile(store.mode);
-  const currentDurationMs =
-    status.duration || currentTrack.duration || currentAnalysis?.durationMs || 0;
   let attempts = 0;
   for (const item of ranked) {
     if (token !== scheduleToken) return;
@@ -456,6 +445,21 @@ const performSchedule = async (): Promise<void> => {
     }
     if (token !== scheduleToken) return;
     if (!source) continue;
+    const engineStatus = await window.api.autoDj.getStatus();
+    if (token !== scheduleToken) return;
+    if (!engineStatus.success || !engineStatus.data) {
+      store.phase = "idle";
+      return;
+    }
+    if (engineStatus.data.phase === "mixing") return;
+    const outgoingDeck = engineStatus.data.activeDeck;
+    const profile = getModeProfile(store.mode);
+    const currentDurationMs =
+      engineStatus.data.durationMs ||
+      status.duration ||
+      currentTrack.duration ||
+      currentAnalysis?.durationMs ||
+      0;
     const summary = getRememberedSummary(item.track);
     const nextDurationMs =
       item.track.duration || analysis?.durationMs || summary?.durationMs || 0;
@@ -464,6 +468,7 @@ const performSchedule = async (): Promise<void> => {
       currentAnalysis,
       nextAnalysis: analysis,
       currentDurationMs,
+      currentPositionMs: engineStatus.data.positionMs,
       nextDurationMs,
       settings: store.settings,
       profile,
@@ -821,27 +826,52 @@ export const mixNow = async (): Promise<void> => {
   const store = useAutoDjStore();
   const upcoming = store.upcoming;
   const plan = upcoming?.plan;
-  if (!upcoming || !plan || store.phase !== "armed" || !useStatusStore().isPlaying) return;
-  const result = await window.api.autoDj.getStatus();
-  if (store.upcoming !== upcoming || !result.success || !result.data) return;
-  const { phase, activeTrackId, positionMs, durationMs } = result.data;
-  if (phase !== "playing" || !activeTrackId) return;
-  const remaining = durationMs > 0 ? Math.max(1, durationMs - positionMs) : 4000;
-  const immediate: AutoDjTransitionPlan = {
-    ...plan,
-    kind: plan.kind === "gapless" ? "crossfade" : plan.kind,
-    transitionDurationMs: Math.min(remaining, plan.transitionDurationMs || 1500),
-    mixStartMs: positionMs,
-    phraseAligned: false,
-  };
-  const scheduled = await window.api.autoDj.scheduleTransition({
-    ...immediate,
-    outgoingTrackId: activeTrackId,
-    incomingTrackId: upcoming.track.id,
-  });
-  if (store.upcoming !== upcoming) return;
-  if (scheduled.success) store.upcoming = { ...upcoming, plan: immediate };
-  else store.error = scheduled.error ?? "MIX_FAILED";
+  if (
+    store.mixPending ||
+    !upcoming ||
+    !plan ||
+    store.phase !== "armed" ||
+    !useStatusStore().isPlaying
+  ) {
+    return;
+  }
+  store.mixPending = true;
+  try {
+    const result = await window.api.autoDj.getStatus();
+    if (
+      store.upcoming !== upcoming ||
+      store.phase !== "armed" ||
+      !useStatusStore().isPlaying ||
+      !result.success ||
+      !result.data
+    ) {
+      return;
+    }
+    const { phase, activeTrackId, positionMs, durationMs } = result.data;
+    if (phase !== "playing" || !activeTrackId) return;
+    const remaining = durationMs > 0 ? Math.max(1, durationMs - positionMs) : 4000;
+    const immediate: AutoDjTransitionPlan = {
+      ...plan,
+      kind: plan.kind === "gapless" ? "crossfade" : plan.kind,
+      transitionDurationMs: Math.min(remaining, plan.transitionDurationMs || 1500),
+      mixStartMs: positionMs,
+      phraseAligned: false,
+    };
+    const scheduled = await window.api.autoDj.scheduleTransition({
+      ...immediate,
+      outgoingTrackId: activeTrackId,
+      incomingTrackId: upcoming.track.id,
+    });
+    if (store.upcoming !== upcoming) return;
+    if (scheduled.success) store.upcoming = { ...upcoming, plan: immediate };
+    else store.error = scheduled.error ?? "MIX_FAILED";
+  } catch (error) {
+    if (store.upcoming === upcoming) {
+      store.error = error instanceof Error ? error.message : "MIX_FAILED";
+    }
+  } finally {
+    store.mixPending = false;
+  }
 };
 
 export const toggleAutoDj = async (): Promise<void> => {
@@ -860,6 +890,7 @@ export const initAutoDjController = async (): Promise<void> => {
     [
       () => store.energyDirection,
       () => store.mode,
+      () => store.trackLength,
       () => store.transitionBars,
       () => store.beatMatching,
       () => store.harmonicMixing,
