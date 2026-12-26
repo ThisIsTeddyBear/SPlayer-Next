@@ -21,11 +21,13 @@ import { registerRecognitionIpc } from "./recognition";
 import { registerOpenccIpc } from "./opencc";
 import { registerRomanizationIpc } from "./romanization";
 import { registerLyricsIpc } from "./lyrics";
+import { registerAutoDjIpc } from "./autoDj";
 
 /** 注册所有 IPC 处理 */
 export const registerIpcHandlers = (): void => {
   registerSystemIpc();
   registerPlayerIpc();
+  registerAutoDjIpc();
   registerCompanionVideoIpc();
   registerConfigIpc();
   registerLibraryIpc();

@@ -2,7 +2,9 @@
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
+import { useAutoDjStore } from "@/stores/autoDj";
 import * as player from "@/core/player";
+import IconLucideDisc3 from "~icons/lucide/disc-3";
 import IconLucideSliders from "~icons/lucide/sliders-horizontal";
 import IconLucideGauge from "~icons/lucide/gauge";
 import IconLucideMoreVertical from "~icons/lucide/more-vertical";
@@ -27,6 +29,7 @@ const emit = defineEmits<{ resyncVideo: [] }>();
 const { t } = useI18n();
 const status = useStatusStore();
 const settings = useSettingsStore();
+const autoDj = useAutoDjStore();
 const { isDesktopLyricOpen } = storeToRefs(settings);
 
 const buttonType = computed<"default" | "cover">(() => (props.cover ? "cover" : "default"));
@@ -64,6 +67,7 @@ const speedOpen = ref(false);
 const autoCloseOpen = ref(false);
 const abLoopOpen = ref(false);
 const fmModeOpen = ref(false);
+const autoDjOpen = ref(false);
 
 const moreMenuItems = computed<DropdownMenuItem[]>(() => [
   { key: "audioInfo", label: t("quality.outputInfo"), icon: IconLucideAudioWaveform },
@@ -145,6 +149,21 @@ const onMoreMenuSelect = (key: string): void => {
       >
         <template #icon><IconLucideCaptions /></template>
       </SButton>
+      <!-- Auto DJ -->
+      <SButton
+        :type="autoDjOpen ? 'primary' : buttonType"
+        :variant="autoDjOpen ? 'tertiary' : 'ghost'"
+        circle
+        size="large"
+        :class="autoDjOpen ? undefined : autoDj.enabled ? 'text-primary' : mutedClass"
+        :aria-label="t('autoDj.title')"
+        :title="t('autoDj.title')"
+        @click="autoDjOpen = true"
+      >
+        <template #icon>
+          <IconLucideDisc3 :class="autoDj.phase === 'mixing' ? 'animate-spin' : ''" />
+        </template>
+      </SButton>
       <!-- 私人 FM 模式调整 -->
       <SButton
         v-if="status.fmMode"
@@ -211,5 +230,6 @@ const onMoreMenuSelect = (key: string): void => {
     <AbLoopDialog v-model:open="abLoopOpen" />
     <AutoCloseDialog v-model:open="autoCloseOpen" />
     <FmModeDialog v-model:open="fmModeOpen" />
+    <AutoDjDialog v-model:open="autoDjOpen" />
   </div>
 </template>

@@ -9,6 +9,7 @@ import { getNextTrackCandidate } from "@/core/player/candidate";
 import { invalidatePreloadedLyric, preloadLyricForTrack } from "@/services/lyric/preload";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
+import { useAutoDjStore } from "@/stores/autoDj";
 import { useStreamingStore } from "@/stores/streaming";
 import { usePluginsStore } from "@/stores/plugins";
 import { useMediaStore } from "@/stores/media";
@@ -137,7 +138,7 @@ export const consumePreloadedTrack = (track: Track): NextTrackPreloadResult | nu
  */
 export const scheduleNextTrackPreload = (): void => {
   const settings = useSettingsStore();
-  if (!settings.player.preloadNextTrack) {
+  if (!settings.player.preloadNextTrack || useAutoDjStore().enabled) {
     invalidateNextTrackPreload();
     return;
   }
@@ -213,9 +214,11 @@ export const installNextTrackPreloadWatchers = (): void => {
   const status = useStatusStore();
   const streaming = useStreamingStore();
   const plugins = usePluginsStore();
+  const autoDj = useAutoDjStore();
   stopContextWatch = watch(
     () => [
       settings.player.preloadNextTrack,
+      autoDj.enabled,
       settings.player.songLevel,
       settings.player.allowTrialPlay,
       settings.preset.skipKeywordsSongs,

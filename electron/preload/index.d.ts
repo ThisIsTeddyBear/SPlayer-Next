@@ -29,6 +29,7 @@ import { UpdateApi } from "@shared/types/update";
 import { AiModelApi } from "@shared/types/ai";
 import { PlaylistApi } from "@shared/types/playlist";
 import { OpenccApi } from "@shared/types/opencc";
+import { AutoDjApi } from "@shared/types/autoDj";
 
 declare global {
   interface Window {
@@ -36,6 +37,7 @@ declare global {
     api: {
       config: ConfigApi;
       player: PlayerApi;
+      autoDj: AutoDjApi;
       system: {
         installType: "nsis" | "portable" | "appx" | "dmg" | "appimage";
         platform: NodeJS.Platform;

@@ -71,6 +71,8 @@ export interface Track {
   title: string;
   isrc?: string;
   comment?: string;
+  /** 曲风标签，元数据缺失时可为空 */
+  genre?: string;
   artists: Artist[];
   album?: Album;
   track?: number;

@@ -4,11 +4,13 @@ use napi::bindgen_prelude::Error;
 use napi_derive::napi;
 use tracing::info;
 
+mod auto_dj;
 mod companion_video;
 mod player;
 mod scanner;
 mod tags;
 
+pub use auto_dj::*;
 pub use companion_video::*;
 pub use player::*;
 pub use scanner::*;

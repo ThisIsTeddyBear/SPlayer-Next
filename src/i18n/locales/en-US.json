@@ -155,6 +155,41 @@
       "custom": "Custom"
     }
   },
+  "autoDj": {
+    "title": "Auto DJ",
+    "enable": "Enable Auto DJ",
+    "enableTip": "Analyze audio and mix the next track automatically with beat and key matching",
+    "mode": "Mixing mode",
+    "modes": {
+      "smart": "Smart Mix",
+      "party": "Party",
+      "chill": "Chill",
+      "energy": "Energy Build-up",
+      "discovery": "Discovery"
+    },
+    "transitionBars": "Transition length",
+    "auto": "Auto",
+    "bars": "{n} bars",
+    "beatMatching": "Beat matching",
+    "beatMatchingTip": "Sync beats, downbeats and phrases with pitch preserved (max ±5% tempo)",
+    "harmonicMixing": "Harmonic mixing",
+    "harmonicMixingTip": "Prefer Camelot-compatible transitions (same key, adjacent or relative key)",
+    "upcoming": "Up next",
+    "mixing": "Mixing",
+    "preparing": "Preparing next track",
+    "armed": "Ready to mix",
+    "idle": "Waiting for current track",
+    "bpm": "BPM",
+    "key": "Key",
+    "noAnalysis": "No analysis available",
+    "transitionKind": {
+      "beatmatched": "Beat-matched mix",
+      "crossfade": "Crossfade",
+      "gapless": "Gapless",
+      "normal": "Standard playback"
+    },
+    "error": "Auto DJ failed: {message}"
+  },
   "speed": {
     "title": "Playback Speed",
     "speed": "Speed",

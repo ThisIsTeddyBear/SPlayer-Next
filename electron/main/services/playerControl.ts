@@ -12,6 +12,7 @@ import { sendToMain } from "@main/utils/broadcast";
 import { toMs } from "@main/utils/time";
 import type { ShuffleMode, RepeatMode, Track } from "@shared/types/player";
 import { cancelPendingReinit } from "@main/services/device";
+import * as autoDjEngine from "@main/services/autoDj/engineService";
 import {
   clearPlaybackTimeline,
   getPlaybackGeneration,
@@ -44,6 +45,28 @@ export const seekPlayback = async (
     await activeSeek.operation.catch(() => {});
     if (!current()) return null;
   }
+  if (autoDjEngine.isEngineActive()) {
+    const operation = autoDjEngine.seekActive(positionMs).then(() => {});
+    activeSeek = { generation, operation };
+    try {
+      await operation;
+    } catch (error) {
+      if (!current()) return null;
+      throw error;
+    } finally {
+      if (activeSeek?.operation === operation) activeSeek = undefined;
+    }
+    if (!current()) return null;
+    const position = toDisplayPositionMs(positionMs);
+    nowPlaying.onPosition(position, autoDjEngine.getStatusMs().state === "playing", true);
+    mediaService.setTimeline({
+      currentMs: position,
+      totalMs: autoDjEngine.getDurationMs(),
+      seeked: true,
+    });
+    if (notifyRenderer) sendToMain("player:event", { type: "seek", data: { position } });
+    return position;
+  }
   const player = getPlayer();
   const duration = toMs(player.getDuration());
   const target = duration > 0 ? Math.min(enginePosition, duration) : enginePosition;
@@ -70,15 +93,24 @@ export const seekPlayback = async (
 };
 
 export const playerControl = {
-  play: (): void =>
+  play: (): void => {
+    if (autoDjEngine.isEngineActive()) {
+      void autoDjEngine.play();
+      return;
+    }
     void getPlayer()
       .play()
-      .catch(() => {}),
-  pause: (): void => getPlayer().pause(),
+      .catch(() => {});
+  },
+  pause: (): void => {
+    if (autoDjEngine.isEngineActive()) autoDjEngine.pause();
+    else getPlayer().pause();
+  },
   stop: (): void => {
     cancelPendingReinit();
     clearPlaybackTimeline();
-    getPlayer().stop();
+    if (autoDjEngine.isArmed()) autoDjEngine.stop();
+    else getPlayer().stop();
   },
   next: (): void => sendToMain("player:event", { type: "next" }),
   prev: (): void => sendToMain("player:event", { type: "prev" }),
@@ -95,8 +127,15 @@ export const playerControl = {
   },
   setVolume: (volume: number): void => {
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) throw new Error("Invalid volume");
+    if (autoDjEngine.isEngineActive()) {
+      autoDjEngine.setVolume(volume);
+      return;
+    }
     getPlayer().setVolume(volume);
   },
   /** 当前播放进度（毫秒） */
-  getPosition: (): number => toDisplayPositionMs(toMs(getPlayer().getPosition())),
+  getPosition: (): number =>
+    autoDjEngine.isEngineActive()
+      ? autoDjEngine.getPositionMs()
+      : toDisplayPositionMs(toMs(getPlayer().getPosition())),
 };

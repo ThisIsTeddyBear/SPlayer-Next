@@ -155,6 +155,18 @@ export const initDatabase = (): void => {
     CREATE INDEX IF NOT EXISTS idx_lyric_romanization_cache_last_used
       ON lyric_romanization_cache(last_used_at);
 
+    CREATE TABLE IF NOT EXISTS auto_dj_analysis (
+      fingerprint TEXT PRIMARY KEY,
+      schema_version INTEGER NOT NULL,
+      analyzer_version TEXT NOT NULL,
+      track_id TEXT,
+      data TEXT NOT NULL,
+      analyzed_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_last_used
+      ON auto_dj_analysis(last_used_at);
+
     CREATE TABLE IF NOT EXISTS song_cache (
       cache_key TEXT PRIMARY KEY,
       source TEXT NOT NULL,

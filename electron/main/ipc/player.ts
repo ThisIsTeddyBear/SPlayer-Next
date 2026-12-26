@@ -43,6 +43,7 @@ import type {
 } from "@shared/types/player";
 import type { MediaEvent } from "@main/services/media";
 import { JsPlayerEvent } from "@splayer/audio-engine";
+import * as autoDjEngine from "@main/services/autoDj/engineService";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
 
@@ -96,6 +97,8 @@ const classifyLoadError = (error: unknown, source: string): ErrorCode => {
  */
 const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"]>): void => {
   inst.onEvent((event: JsPlayerEvent) => {
+    // Auto DJ 接管期间普通播放器只做停用/交接，避免其旧事件覆盖双 deck 状态
+    if (autoDjEngine.isArmed()) return;
     switch (event.type) {
       case "stateChanged": {
         const state = (event.state ?? "idle") as PlayerState;
@@ -217,6 +220,12 @@ export const registerPlayerIpc = (): void => {
   onPlayerCreated(startDeviceMonitoring);
   ipcMain.handle("player:load", async (_event, source: string, options: LoadOptions = {}) => {
     cancelPendingReinit();
+    if (autoDjEngine.isArmed()) {
+      abLoopRange = null;
+      boundaryPending = false;
+      cueEndedGeneration = null;
+      return autoDjEngine.loadCurrentTrack(source, options);
+    }
     abLoopRange = null;
     boundaryPending = false;
     cueEndedGeneration = null;
@@ -357,6 +366,9 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:play", async () => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.play();
+    }
     try {
       await getPlayer().play();
       return { success: true };
@@ -366,6 +378,9 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:pause", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.pause();
+    }
     try {
       getPlayer().pause();
       return { success: true };
@@ -381,6 +396,9 @@ export const registerPlayerIpc = (): void => {
       cueEndedGeneration = null;
       cancelPendingReinit();
       clearPlaybackTimeline();
+      if (autoDjEngine.isArmed()) {
+        return autoDjEngine.stop();
+      }
       getPlayer().stop();
       return { success: true };
     } catch (error) {
@@ -389,6 +407,11 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:seek", async (_event, positionMs: number) => {
+    if (autoDjEngine.isEngineActive()) {
+      const result = await autoDjEngine.seekActive(positionMs);
+      if (result.success) cueEndedGeneration = null;
+      return result;
+    }
     try {
       const position = await seekPlayback(positionMs, false);
       if (position === null) return fail(ErrorCode.LOAD_SUPERSEDED);
@@ -402,6 +425,9 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setVolume", (_event, volume: number) => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.setVolume(volume);
+    }
     try {
       const actualVolume = getPlayer().setVolume(volume);
       mediaService.setVolume(actualVolume);
@@ -412,6 +438,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setAbLoop", (_event, range: { pointA: number; pointB: number } | null) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     const duration = toDisplayDurationMs(toMs(getPlayer().getDuration()));
     if (range && duration > 0 && range.pointB > duration) return fail(ErrorCode.UNKNOWN);
     abLoopRange = range;
@@ -424,10 +451,14 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getVolume", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getStatusMs().volume };
+    }
     return { success: true, data: getPlayer().getVolume() };
   });
 
   ipcMain.handle("player:setFadeDuration", (_event, durationMs: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setFadeDuration(durationMs);
       return { success: true };
@@ -437,10 +468,14 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getFadeDuration", () => {
+    if (autoDjEngine.isEngineActive()) return { success: true, data: 0 };
     return { success: true, data: getPlayer().getFadeDuration() };
   });
 
   ipcMain.handle("player:getStatus", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getStatusMs() };
+    }
     const raw = getPlayer().getStatus();
     return {
       success: true,
@@ -457,6 +492,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getStreamInfo", () => {
+    if (autoDjEngine.isEngineActive()) return { success: true, data: null };
     try {
       const inst = getPlayer();
       const info = inst.getStreamInfo();
@@ -475,6 +511,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:reinit", async () => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       await getPlayer().reinitOutput();
       return { success: true };
@@ -487,6 +524,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setNormalizationEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setNormalizationEnabled(enabled);
       return { success: true };
@@ -496,6 +534,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setEqualizerEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setEqualizerEnabled(enabled);
       return { success: true };
@@ -505,6 +544,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setEqualizerBands", (_event, gainsDb: number[]) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setEqualizerBands(gainsDb);
       return { success: true };
@@ -514,6 +554,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setPreampGain", (_event, preampDb: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPreampGain(preampDb);
       return { success: true };
@@ -523,6 +564,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setSpeed", (_event, speed: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setSpeed(speed);
       mediaService.setRate(speed);
@@ -534,6 +576,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setPitch", (_event, semitones: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPitch(semitones);
       return { success: true };
@@ -543,6 +586,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setPitchSync", (_event, sync: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPitchSync(sync);
       return { success: true };
@@ -552,6 +596,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:setFftEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setFftEnabled(enabled);
       return { success: true };
@@ -561,6 +606,9 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getFftData", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: { ldata: [], rdata: [] } };
+    }
     return { success: true, data: getPlayer().getFftData() };
   });
 
@@ -589,6 +637,7 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getCoverRaw", () => {
+    if (autoDjEngine.isEngineActive()) return { success: true, data: null };
     try {
       const inst = getPlayer();
       const raw = inst.getCoverRaw();
@@ -624,6 +673,9 @@ export const registerPlayerIpc = (): void => {
   ipcMain.handle(
     "player:setOutputDevice",
     async (_event, deviceId: string | null, pauseBeforeSwitch = false) => {
+      if (autoDjEngine.isArmed()) {
+        await autoDjEngine.disable();
+      }
       try {
         cancelPendingReinit();
         if (pauseBeforeSwitch) getPlayer().pauseImmediately();
@@ -639,6 +691,9 @@ export const registerPlayerIpc = (): void => {
   );
 
   ipcMain.handle("player:setExclusiveAudio", async (_event, enabled: boolean) => {
+    if (autoDjEngine.isArmed()) {
+      await autoDjEngine.disable();
+    }
     try {
       cancelPendingReinit();
       await getPlayer().setExclusiveAudio(enabled);
@@ -671,6 +726,42 @@ export const registerPlayerIpc = (): void => {
 
   mediaService.onEvent((event: MediaEvent) => {
     try {
+      if (event.type === "Play" && autoDjEngine.isEngineActive()) {
+        void autoDjEngine.play();
+        return;
+      }
+      if (event.type === "Pause" && autoDjEngine.isEngineActive()) {
+        autoDjEngine.pause();
+        return;
+      }
+      if (event.type === "Stop" && autoDjEngine.isArmed()) {
+        autoDjEngine.stop();
+        return;
+      }
+      if (event.type === "Seek" && autoDjEngine.isEngineActive() && event.positionMs != null) {
+        const positionMs = event.positionMs;
+        void autoDjEngine.seekActive(positionMs).then((result) => {
+          if (result.success) {
+            cueEndedGeneration = null;
+            sendToMain("player:event", {
+              type: "seek",
+              data: { position: positionMs },
+            });
+          }
+        });
+        return;
+      }
+      if (event.type === "SetVolume" && autoDjEngine.isEngineActive() && event.volume != null) {
+        if (0 <= event.volume && event.volume <= 1) {
+          autoDjEngine.setVolume(event.volume);
+          const status = autoDjEngine.getStatusMs();
+          sendToMain("player:event", { type: "status", data: status });
+        }
+        return;
+      }
+      if (event.type === "SetRate" && autoDjEngine.isEngineActive()) {
+        return;
+      }
       const inst = getPlayer();
       switch (event.type) {
         case "Play":
@@ -750,7 +841,11 @@ export const registerPlayerIpc = (): void => {
 
   powerMonitor.on("suspend", () => {
     try {
-      getPlayer().pause();
+      if (autoDjEngine.isEngineActive()) {
+        autoDjEngine.pause();
+      } else {
+        getPlayer().pause();
+      }
       playerLog.info("系统进入睡眠，已暂停播放");
     } catch (error) {
       playerLog.warn("睡眠时暂停播放失败:", error);
@@ -792,6 +887,7 @@ export const registerPlayerIpc = (): void => {
   powerMonitor.on("resume", resumeHandler);
   app.on("before-quit", () => {
     stopDeviceMonitoring();
+    autoDjEngine.shutdownAutoDj();
     shutdownPlayer();
     releasePowerBlocker();
   });

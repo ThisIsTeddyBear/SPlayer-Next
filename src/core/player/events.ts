@@ -10,6 +10,11 @@ import { setDeviceVolume } from "@/services/deviceVolume";
 import * as playStats from "./stats";
 import { handleError } from "@/utils/errors";
 import {
+  handleAutoDjTrackEnded,
+  isAutoDjEngineActive,
+  isAutoDjToggled,
+} from "@/services/autoDj/controller";
+import {
   applySavedVolumeForActiveDevice,
   getActiveDeviceId,
   hasReachedSeekTarget,
@@ -115,11 +120,15 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       playback.setFftFrame(event.data.ldata, event.data.rdata);
       break;
     case "ended": {
-      if (!status.trackLoading) await finishCurrentTrack();
+      if (!status.trackLoading) {
+        if (handleAutoDjTrackEnded()) break;
+        await finishCurrentTrack();
+      }
       break;
     }
     case "sourceError":
       // 音源失效（网络中断 / URL 过期）
+      if (isAutoDjToggled() && isAutoDjEngineActive()) break;
       if (!status.trackLoading) await recoverFromSourceFailure();
       break;
     case "play":

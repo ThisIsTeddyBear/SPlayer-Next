@@ -18,6 +18,8 @@ declare module 'vue' {
     AppBackground: typeof import('./src/components/AppBackground.vue')['default']
     AudioInfoDialog: typeof import('./src/components/modals/AudioInfoDialog.vue')['default']
     AutoCloseDialog: typeof import('./src/components/modals/AutoCloseDialog.vue')['default']
+    AutoDjDialog: typeof import('./src/components/modals/AutoDjDialog.vue')['default']
+    AutoDjStatusChip: typeof import('./src/components/player/AutoDjStatusChip.vue')['default']
     BackgroundImagePicker: typeof import('./src/components/settings/custom/BackgroundImagePicker.vue')['default']
     BackgroundRender: typeof import('./src/components/player/FullPlayer/BackgroundRender.vue')['default']
     BottomSpectrum: typeof import('./src/components/player/FullPlayer/BottomSpectrum.vue')['default']

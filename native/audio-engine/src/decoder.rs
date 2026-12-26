@@ -91,6 +91,17 @@ impl PreparedDecoder {
     pub fn bits_per_sample(&self) -> u32 {
         self.metadata.bits_per_sample
     }
+
+    /// 在解码线程启动前定位到指定秒数，供双 deck 异步预载使用
+    pub fn seek(&mut self, position_secs: f64) -> bool {
+        let Ok(target) = Duration::try_from_secs_f64(position_secs.max(0.0)) else {
+            return false;
+        };
+        if self.reader.seek(target, SeekMode::Accurate).is_ok() {
+            return true;
+        }
+        self.reader.seek(target, SeekMode::Coarse).is_ok()
+    }
 }
 
 fn finish_decode_thread(shared: &Shared, panicked: bool) {
@@ -458,7 +469,7 @@ fn apply_normalization(
     *applied_gain = target_gain;
 }
 
-fn open_source(
+pub(crate) fn open_source(
     source: &str,
     cancel_handle: HttpCancelHandle,
 ) -> Result<(AudioReader, Option<HttpCancelHandle>)> {

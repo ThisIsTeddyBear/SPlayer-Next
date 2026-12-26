@@ -172,6 +172,16 @@ impl Drop for DecoderSampleReader {
 /// 解码样本读取器别名，作为播放输出链路的输入类型
 pub type DecoderSource = DecoderSampleReader;
 
+impl crate::audio_output::OutputSampleSource for DecoderSource {
+    fn is_finished(&self) -> bool {
+        DecoderSampleReader::is_finished(self)
+    }
+
+    fn mark_finished_played(&self) {
+        DecoderSampleReader::mark_finished_played(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

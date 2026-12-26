@@ -1165,6 +1165,8 @@ export const initPlayer = async (): Promise<void> => {
   }
   installNextTrackPreloadWatchers();
   abLoop.installAbLoopSync();
+  const { initAutoDjController } = await import("@/services/autoDj/controller");
+  await initAutoDjController();
   scheduleNextTrackPreload();
 };
 
@@ -1223,6 +1225,9 @@ export const disposePlayer = (): void => {
   disposePlayStats();
   abLoop.disposeAbLoopSync();
   disposeNextTrackPreload();
+  void import("@/services/autoDj/controller").then(({ disposeAutoDjController }) =>
+    disposeAutoDjController(),
+  );
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;

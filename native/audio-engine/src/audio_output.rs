@@ -17,6 +17,15 @@ mod exclusive;
 
 pub type OutputFailureCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
+/// 输出流样本源。普通播放由 DecoderSource 实现，Auto DJ 由双 deck 混音器实现。
+pub(crate) trait OutputSampleSource: Iterator<Item = f32> {
+    fn is_finished(&self) -> bool {
+        false
+    }
+
+    fn mark_finished_played(&self) {}
+}
+
 const GAIN_RAMP_MS: u64 = 5;
 
 #[cfg(target_os = "windows")]
@@ -248,6 +257,36 @@ impl AudioOutput {
             .with_audio_kind(AudioErrorKind::Device),
         }
     }
+
+    /// 构建 Auto DJ 混音输出流；混音/EQ 需要 PCM 处理，独占 bit-perfect 模式不支持
+    pub(crate) fn build_mix_stream<S>(
+        &self,
+        source: S,
+        volume: Arc<AtomicU32>,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<OutputStream>
+    where
+        S: OutputSampleSource + Send + 'static,
+    {
+        match &self.backend {
+            OutputBackend::Shared { device, config } => {
+                let device = device.clone();
+                let config = *config;
+                let on_failure = Arc::clone(&self.on_failure);
+                run_in_mta(move || {
+                    build_typed_stream_for_format(
+                        &device, &config, source, volume, stopped, on_failure,
+                    )
+                    .map(OutputStream::Shared)
+                })
+                .with_audio_kind(AudioErrorKind::Device)
+            }
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(_) => Err(anyhow!(
+                "Auto DJ mixing is unavailable while WASAPI exclusive audio is enabled"
+            )),
+        }
+    }
 }
 
 impl Drop for AudioOutput {
@@ -474,19 +513,22 @@ fn open_device(
     run_in_mta(move || open_device_internal(id_owned.as_deref(), requested_sample_rate))
 }
 
-fn build_typed_stream_for_format(
+fn build_typed_stream_for_format<S>(
     device: &cpal::Device,
     config: &SupportedStreamConfig,
-    source: DecoderSource,
+    source: S,
     volume: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
     on_failure: OutputFailureCallback,
-) -> Result<cpal::Stream> {
+) -> Result<cpal::Stream>
+where
+    S: OutputSampleSource + Send + 'static,
+{
     let sample_format = config.sample_format();
     let config: StreamConfig = config.config();
     macro_rules! build {
         ($sample:ty) => {
-            build_typed_stream::<$sample>(device, config, source, volume, stopped, on_failure)
+            build_typed_stream::<$sample, S>(device, config, source, volume, stopped, on_failure)
         };
     }
     match sample_format {
@@ -564,16 +606,17 @@ mod pipewire_props {
     }
 }
 
-fn build_typed_stream<T>(
+fn build_typed_stream<T, S>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut source: DecoderSource,
+    mut source: S,
     volume: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
     on_failure: OutputFailureCallback,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + Sample + FromSample<f32>,
+    S: OutputSampleSource + Send + 'static,
 {
     let channels = usize::from(config.channels);
     let ramp_frames = (u64::from(config.sample_rate) * GAIN_RAMP_MS / 1000) as usize;

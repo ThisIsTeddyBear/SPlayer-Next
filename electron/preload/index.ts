@@ -28,6 +28,13 @@ import type {
   PlaylistUpdateInput,
 } from "@shared/types/playlist";
 import type { CjkTransformMode } from "@shared/types/opencc";
+import type {
+  AutoDjDeckLoadPayload,
+  AutoDjEnablePayload,
+  AutoDjEvent,
+  AutoDjPrepareNextRequest,
+  AutoDjTransitionRequest,
+} from "@shared/types/autoDj";
 
 const subscribe = <T>(channel: string, callback: (data: T) => void): (() => void) => {
   const handler = (_event: Electron.IpcRendererEvent, data: T): void => callback(data);
@@ -491,6 +498,28 @@ const api = {
     getPlayHistoryHourly: () => ipcRenderer.invoke("stats:getPlayHistoryHourly"),
     getTopAlbums: (limit: number) => ipcRenderer.invoke("stats:getTopAlbums", limit),
     getTopArtists: (limit: number) => ipcRenderer.invoke("stats:getTopArtists", limit),
+  },
+  autoDj: {
+    analyze: (source: string, fingerprint: string, trackId: string) =>
+      ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId),
+    getCachedAnalysis: (fingerprint: string) =>
+      ipcRenderer.invoke("autoDj:getCachedAnalysis", fingerprint),
+    clearAnalysisCache: () => ipcRenderer.invoke("autoDj:clearAnalysisCache"),
+    setArmed: (armed: boolean) => ipcRenderer.invoke("autoDj:setArmed", armed),
+    enable: (payload: AutoDjEnablePayload) => ipcRenderer.invoke("autoDj:enable", payload),
+    disable: () => ipcRenderer.invoke("autoDj:disable"),
+    loadDeck: (payload: AutoDjDeckLoadPayload) => ipcRenderer.invoke("autoDj:loadDeck", payload),
+    prepareNext: (payload: AutoDjPrepareNextRequest) =>
+      ipcRenderer.invoke("autoDj:prepareNext", payload),
+    scheduleTransition: (plan: AutoDjTransitionRequest) =>
+      ipcRenderer.invoke("autoDj:scheduleTransition", plan),
+    cancelTransition: () => ipcRenderer.invoke("autoDj:cancelTransition"),
+    seekActive: (positionMs: number) => ipcRenderer.invoke("autoDj:seekActive", positionMs),
+    getStatus: () => ipcRenderer.invoke("autoDj:getStatus"),
+    onEvent: (callback: (event: AutoDjEvent) => void) => {
+      ipcRenderer.removeAllListeners("autoDj:event");
+      return subscribe<AutoDjEvent>("autoDj:event", callback);
+    },
   },
   hotkey: {
     getAll: () => ipcRenderer.invoke("hotkey:getAll"),

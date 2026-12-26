@@ -48,6 +48,169 @@ export declare class AudioPlayer {
   getPitchSync(): boolean
 }
 
+export declare class AutoDjEngine {
+  constructor()
+  setCoverCacheDir(dir: string): void
+  setOutputDevice(deviceId?: string | undefined | null): void
+  setMasterVolume(volume: number): number
+  getMasterVolume(): number
+  onEvent(callback: (event: JsAutoDjEvent) => void): void
+  loadDeck(deck: string, source: string, options?: JsDjDeckLoadOptions | undefined | null): Promise<JsMusicMetadata>
+  activateDeck(deck: string): void
+  unloadDeck(deck: string): void
+  play(): void
+  pause(): void
+  stop(): void
+  dispose(): void
+  scheduleTransition(plan: JsDjTransitionPlan): void
+  cancelTransition(): void
+  setDeckTempo(deck: string, tempo: number): void
+  getStatus(): JsDjEngineStatus
+  getPosition(): number
+  getDuration(): number
+  getActiveHandoff(): JsDjHandoff | null
+  seekActive(positionMs: number): Promise<void>
+}
+
+/** 异步分析音源，返回节拍、调式、能量、结构与演唱活动 */
+export declare function analyzeAudio(source: string, fingerprint: string): Promise<JsTrackAnalysis>
+
+export interface JsCamelotKey {
+  number: number
+  letter: string
+  code: string
+}
+
+export interface JsMusicalKey {
+  tonic: number
+  mode: string
+  name: string
+  camelot: JsCamelotKey
+}
+
+export interface JsBeatGrid {
+  bpm: number
+  beatIntervalMs: number
+  firstBeatMs: number
+  downbeatFirstBeatMs: number
+  beatsPerBar: number
+  confidence: number
+}
+
+export interface JsVocalSegment {
+  startMs: number
+  endMs: number
+  activity: number
+}
+
+export interface JsVocalActivity {
+  confidence: number
+  segments: Array<JsVocalSegment>
+}
+
+export interface JsSongSection {
+  sectionType: string
+  startMs: number
+  endMs: number
+  energy: number
+  vocalActivity: number
+}
+
+export interface JsStructureAnalysis {
+  sections: Array<JsSongSection>
+  introEndMs: number
+  outroStartMs: number
+  confidence: number
+}
+
+export interface JsTrackAnalysis {
+  schemaVersion: number
+  analyzerVersion: string
+  fingerprint: string
+  durationMs: number
+  bpm: number
+  bpmConfidence: number
+  beatGrid?: JsBeatGrid
+  key?: JsMusicalKey
+  keyConfidence: number
+  energy: number
+  loudnessLufs: number
+  dynamicRangeDb: number
+  structure: JsStructureAnalysis
+  vocal: JsVocalActivity
+  analyzedAt: number
+}
+
+export interface JsDjDeckLoadOptions {
+  startMs?: number
+  gain?: number
+  tempo?: number
+  trackId?: string
+  activate?: boolean
+  coverCacheDir?: string
+}
+
+export interface JsDjTransitionPlan {
+  kind: string
+  outgoingDeck: string
+  incomingDeck: string
+  transitionDurationMs: number
+  mixStartMs: number
+  incomingStartMs: number
+  incomingTempoRatio: number
+  restoreTempoMs: number
+  bassSwap: boolean
+  vocalDucking: boolean
+  fadeCurveExponent: number
+  beatMatched: boolean
+}
+
+export interface JsDjDeckStatus {
+  loaded: boolean
+  source?: string
+  trackId?: string
+  positionMs: number
+  durationMs: number
+  gain: number
+  tempo: number
+}
+
+export interface JsDjEngineStatus {
+  state: string
+  activeDeck: string
+  phase: string
+  positionMs: number
+  durationMs: number
+  transitionProgress: number
+  transitionKind?: string
+  activeTrackId?: string
+  deckA: JsDjDeckStatus
+  deckB: JsDjDeckStatus
+}
+
+export interface JsDjHandoff {
+  deck: string
+  source: string
+  positionMs: number
+  durationMs: number
+  isPlaying: boolean
+  trackId?: string
+}
+
+export interface JsAutoDjEvent {
+  type: string
+  state?: string
+  activeDeck?: string
+  phase?: string
+  positionMs?: number
+  durationMs?: number
+  progress?: number
+  transitionKind?: string
+  trackId?: string
+  outgoingTrackId?: string
+  incomingTrackId?: string
+}
+
 /** 取消正在进行的扫描任务 */
 export declare function cancelScan(): void
 
