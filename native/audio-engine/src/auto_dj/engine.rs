@@ -858,6 +858,7 @@ struct DeckRecord {
     tempo_proc: Option<Arc<Mutex<StretchProcessor>>>,
     thread: Option<JoinHandle<DecoderData>>,
     cancel: Option<HttpCancelHandle>,
+    cover_raw: Option<Vec<u8>>,
     loaded: bool,
 }
 
@@ -1203,6 +1204,13 @@ impl DjEngine {
         self.core.lock().master_volume
     }
 
+    pub fn cover_raw(&self, slot: Option<usize>) -> Option<Vec<u8>> {
+        let core = self.core.lock();
+        let active = core.telemetry.active_deck.load(Ordering::Acquire) as usize;
+        let slot = slot.map(|value| value.min(1)).unwrap_or(active);
+        core.decks[slot].cover_raw.clone()
+    }
+
     pub async fn load_deck(
         &self,
         slot: usize,
@@ -1299,7 +1307,8 @@ impl DjEngine {
         .await
         .map_err(|error| anyhow!("Auto DJ load task join error: {error}"))??;
 
-        let (metadata, duration_ms, deck, shared, tempo_proc, thread, cancel) = prepared;
+        let (mut metadata, duration_ms, deck, shared, tempo_proc, thread, cancel) = prepared;
+        let cover_raw = metadata.cover_raw.take();
         let mut old_cleanup: Option<DeckRecord> = None;
         let result = {
             let mut core = self.core.lock();
@@ -1327,6 +1336,7 @@ impl DjEngine {
                     tempo_proc: Some(Arc::clone(&tempo_proc)),
                     thread: Some(thread),
                     cancel,
+                    cover_raw,
                     loaded: true,
                 };
                 core.telemetry.set_position_ms(slot, start_ms);

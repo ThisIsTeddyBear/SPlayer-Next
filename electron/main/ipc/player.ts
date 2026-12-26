@@ -637,7 +637,9 @@ export const registerPlayerIpc = (): void => {
   });
 
   ipcMain.handle("player:getCoverRaw", () => {
-    if (autoDjEngine.isEngineActive()) return { success: true, data: null };
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getCoverRawDataUrl() };
+    }
     try {
       const inst = getPlayer();
       const raw = inst.getCoverRaw();

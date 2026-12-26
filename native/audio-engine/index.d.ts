@@ -54,6 +54,7 @@ export declare class AutoDjEngine {
   setOutputDevice(deviceId?: string | undefined | null): void
   setMasterVolume(volume: number): number
   getMasterVolume(): number
+  getCoverRaw(deck?: string | undefined | null): Buffer | null
   onEvent(callback: (event: JsAutoDjEvent) => void): void
   loadDeck(deck: string, source: string, options?: JsDjDeckLoadOptions | undefined | null): Promise<JsMusicMetadata>
   activateDeck(deck: string): void

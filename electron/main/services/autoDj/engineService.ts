@@ -676,6 +676,24 @@ export const getNativeStatus = (): AutoDjEngineStatus | null => {
   return mapEngineStatus(nativeEngine.getStatus());
 };
 
+/** 返回当前 Auto DJ 活跃 deck 的原始封面 data URL */
+export const getCoverRawDataUrl = (): string | null => {
+  try {
+    const raw = nativeEngine?.getCoverRaw();
+    if (!raw) return null;
+    const buffer = Buffer.from(raw);
+    const mime = buffer
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      ? "image/png"
+      : "image/jpeg";
+    return `data:${mime};base64,${buffer.toString("base64")}`;
+  } catch (error) {
+    playerLog.warn("读取 Auto DJ 原始封面失败", error);
+    return null;
+  }
+};
+
 /**
  * 在 Auto DJ 激活时接管普通 player:load；把当前曲目载入活跃 deck 并返回标准 LoadResult
  * @param source - 已解析的音源

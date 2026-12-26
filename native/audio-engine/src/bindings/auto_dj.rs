@@ -347,6 +347,18 @@ impl AutoDjEngine {
         self.engine.master_volume() as f64
     }
 
+    #[napi]
+    pub fn get_cover_raw(&self, deck: Option<String>) -> Option<Buffer> {
+        let slot = match deck {
+            Some(value) => match slot_from_deck(&value) {
+                Ok(slot) => Some(slot),
+                Err(_) => return None,
+            },
+            None => None,
+        };
+        self.engine.cover_raw(slot).map(|data| data.into())
+    }
+
     #[napi(ts_args_type = "callback: (event: JsAutoDjEvent) => void")]
     pub fn on_event(&self, callback: Function<JsAutoDjEvent, ()>) -> Result<()> {
         let tsfn = callback.build_threadsafe_function().build()?;
