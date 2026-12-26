@@ -744,7 +744,7 @@ export const loadCurrentTrack = async (
       mediaInfo: {
         title: metadata.title || displayTitle,
         artists: displayArtists,
-        album: authoritative?.album ?? parseAlbum(metadata.album ?? ""),
+        album: authoritative?.album ?? parseAlbum(displayAlbum),
         duration: durationMs,
         cover: authoritative?.cover ?? toCacheUrl(metadata.cover),
         quality,

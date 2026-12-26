@@ -166,7 +166,7 @@ export const resolveTransitionBars = (
   }
 
   const outroStart = current?.structure.outroStartMs;
-  if (current && Number.isFinite(outroStart) && durationMs > 0) {
+  if (current && typeof outroStart === "number" && Number.isFinite(outroStart) && durationMs > 0) {
     const outroMs = Math.max(0, durationMs - outroStart);
     if (outroMs > 0 && bars * barMs > outroMs * 1.5 && bars > MIN_LIVE_BARS) {
       bars = stepBars(bars, -1);
@@ -428,7 +428,6 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
   } else {
     kind = "gapless";
   }
-  if (kind === "normal") kind = "crossfade";
   if (kind === "beatmatched" && !tempo) kind = "crossfade";
 
   const useBeatGrid = kind === "beatmatched" ? outGrid : null;
@@ -549,7 +548,7 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     restoreTempoMs,
     beatMatched: kind === "beatmatched",
     phraseAligned,
-    bassSwap: kind !== "gapless",
+    bassSwap: true,
     vocalDucking,
     fadeCurveExponent,
     loudnessGainOutgoing: loudnessGain(currentAnalysis),
