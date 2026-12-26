@@ -46,7 +46,9 @@ export const seekPlayback = async (
     if (!current()) return null;
   }
   if (autoDjEngine.isEngineActive()) {
-    const operation = autoDjEngine.seekActive(positionMs).then(() => {});
+    const operation = autoDjEngine.seekActive(positionMs).then((result) => {
+      if (!result.success) throw new Error(result.error);
+    });
     activeSeek = { generation, operation };
     try {
       await operation;
@@ -57,7 +59,7 @@ export const seekPlayback = async (
       if (activeSeek?.operation === operation) activeSeek = undefined;
     }
     if (!current()) return null;
-    const position = toDisplayPositionMs(positionMs);
+    const position = positionMs;
     nowPlaying.onPosition(position, autoDjEngine.getStatusMs().state === "playing", true);
     mediaService.setTimeline({
       currentMs: position,

@@ -500,8 +500,14 @@ const api = {
     getTopArtists: (limit: number) => ipcRenderer.invoke("stats:getTopArtists", limit),
   },
   autoDj: {
-    analyze: (source: string, fingerprint: string, trackId: string) =>
-      ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId),
+    analyze: (
+      source: string,
+      fingerprint: string,
+      trackId: string,
+      cueStartMs?: number,
+      cueEndMs?: number,
+    ) =>
+      ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId, cueStartMs, cueEndMs),
     getCachedAnalysis: (fingerprint: string) =>
       ipcRenderer.invoke("autoDj:getCachedAnalysis", fingerprint),
     getSummaries: (fingerprints: string[]) =>

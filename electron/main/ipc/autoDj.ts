@@ -18,8 +18,15 @@ import * as autoDjEngine from "@main/services/autoDj/engineService";
 export const registerAutoDjIpc = (): void => {
   ipcMain.handle(
     "autoDj:analyze",
-    async (_event, source: string, fingerprint: string, trackId: string) => {
-      const analysis = await analyzeForAutoDj(source, fingerprint, trackId);
+    async (
+      _event,
+      source: string,
+      fingerprint: string,
+      trackId: string,
+      cueStartMs?: number,
+      cueEndMs?: number,
+    ) => {
+      const analysis = await analyzeForAutoDj(source, fingerprint, trackId, cueStartMs, cueEndMs);
       if (!analysis) return { success: false, error: "ANALYSIS_FAILED" };
       return { success: true, data: analysis };
     },

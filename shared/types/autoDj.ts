@@ -104,6 +104,8 @@ export interface TrackAnalysisSummary {
 
 export type AutoDjMode = "smart" | "party" | "chill" | "energy" | "discovery";
 
+export type EnergyDirection = "auto" | "rise" | "fall";
+
 export type TransitionBars = 2 | 4 | 8 | 16;
 
 export type TransitionDurationSetting = "auto" | TransitionBars;
@@ -198,7 +200,6 @@ export interface AutoDjPrepareNextRequest {
 
 export interface AutoDjPrepareNextResult {
   deck: DjDeckId;
-  detail: TrackDetail;
 }
 
 export type AutoDjEnginePhase = "idle" | "playing" | "mixing" | "ended";
@@ -287,6 +288,7 @@ export interface AutoDjAnalyzeRequest {
 }
 
 export interface AutoDjRankingContext {
+  energyDirection?: EnergyDirection;
   currentTrack: Track;
   currentAnalysis: TrackAnalysis | null;
   mode: AutoDjMode;
@@ -326,12 +328,12 @@ export interface AutoDjRankedCandidate {
 }
 
 export interface AutoDjUpcomingState {
+  compatibility: Pick<AutoDjScoreBreakdown, "bpm" | "harmonic" | "energy"> | null;
   track: Track;
   queueIndex: number;
   analysis: TrackAnalysis | null;
   plan: AutoDjTransitionPlan | null;
   source: string;
-  detail: TrackDetail | null;
 }
 
 export interface AutoDjRuntimeState {
@@ -349,6 +351,8 @@ export interface AutoDjApi {
     source: string,
     fingerprint: string,
     trackId: string,
+    cueStartMs?: number,
+    cueEndMs?: number,
   ) => Promise<import("./player").IpcResponse<TrackAnalysis>>;
   getCachedAnalysis: (
     fingerprint: string,

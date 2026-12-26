@@ -38,6 +38,8 @@ import {
   clearPlaybackTimeline,
   getPlaybackGeneration,
   isCurrentPlaybackLoad,
+  toEnginePositionMs,
+  toDisplayDurationMs,
 } from "@main/services/playbackTimeline";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
@@ -71,6 +73,7 @@ const toTrackDetail = (
 });
 
 let nativeEngine: NativeEngine | null = null;
+let engineGeneration = 0;
 let armed = false;
 let masterVolume = 1;
 let ignoreNativeEvents = false;
@@ -84,6 +87,12 @@ const fail = (error: unknown) => {
 
 const slotOf = (deck: DjDeckId): 0 | 1 => (deck === "a" ? 0 : 1);
 const deckOf = (slot: number): DjDeckId => (slot === 0 ? "a" : "b");
+
+/** 分轨内的时间由原生引擎维护，只有解码器使用整轨偏移。 */
+const cueOptions = (track?: Partial<Track> | null) => ({
+  cueStartMs: track?.cueStartMs,
+  cueEndMs: track?.cueEndMs,
+});
 
 const slotLoadSeq: [number, number] = [0, 0];
 
@@ -105,31 +114,21 @@ const clearSlot = (deck: DjDeckId): void => {
   deckMeta[slot] = null;
 };
 
-const findMetaByTrackId = (trackId?: string): DeckMeta | null => {
-  if (!trackId) return null;
-  return (
-    deckMeta.find((meta) => meta?.trackId === trackId || meta?.track?.id === trackId) ?? null
-  );
-};
-
 const mapNativeEvent = (raw: import("@splayer/audio-engine").JsAutoDjEvent): AutoDjEvent => {
   const activeSlotIndex = raw.activeDeck === "b" ? 1 : 0;
   if (raw.activeDeck) activeSlot = activeSlotIndex;
-  const meta = findMetaByTrackId(raw.trackId);
   return {
     type: raw.type as AutoDjEvent["type"],
     state: raw.state as AutoDjEvent["state"],
     activeDeck: raw.activeDeck as DjDeckId | undefined,
     phase: raw.phase as AutoDjEvent["phase"],
     positionMs: raw.positionMs,
-    durationMs: raw.durationMs ?? meta?.durationMs,
+    durationMs: raw.durationMs,
     progress: raw.progress,
     transitionKind: raw.transitionKind,
     trackId: raw.trackId,
     outgoingTrackId: raw.outgoingTrackId,
     incomingTrackId: raw.incomingTrackId,
-    track: meta?.track,
-    detail: meta?.detail,
   };
 };
 
@@ -191,21 +190,23 @@ const broadcastStatus = (state: PlayerStatus["state"], positionMs?: number, dura
 
 const handleNativeEvent = (raw: import("@splayer/audio-engine").JsAutoDjEvent): void => {
   if (ignoreNativeEvents) return;
-  const event = mapNativeEvent(raw);
-  if (event.type === "position") {
-    const position = event.positionMs ?? 0;
-    const duration = event.durationMs ?? 0;
+  if (raw.type === "position") {
+    const position = raw.positionMs ?? 0;
+    const duration = raw.durationMs ?? 0;
     if (getMainWindow()?.isVisible()) {
       sendToMain("player:event", { type: "position", data: { position, duration } });
+      if (raw.phase === "mixing") {
+        sendToMain("autoDj:event", { type: "position", progress: raw.progress });
+      }
     }
     wsBroadcast({ type: "position", data: { position, duration } });
     mediaService.setTimeline({ currentMs: position, totalMs: duration });
     if (store.get("system.taskbarProgress") && duration > 0) {
       setTaskbarProgress(position / duration, false);
     }
-    sendToMain("autoDj:event", event);
     return;
   }
+  const event = mapNativeEvent(raw);
   if (event.type === "stateChanged") {
     const state = (event.state ?? "paused") as PlayerStatus["state"];
     mediaService.setPlayState({ status: state === "playing" ? "Playing" : "Paused" });
@@ -219,7 +220,14 @@ const handleNativeEvent = (raw: import("@splayer/audio-engine").JsAutoDjEvent): 
   if (event.type === "transitionCompleted") {
     const slot = event.activeDeck === "b" ? 1 : 0;
     activeSlot = slot;
-    applyDeckMedia(deckMeta[slot], true);
+    const meta = deckMeta[slot];
+    if (!meta || meta.trackId !== event.trackId) return;
+    beginPlaybackLoad(meta.track);
+    event.source = meta.source;
+    event.track = meta.track;
+    event.detail = meta.detail;
+    deckMeta[1 - slot] = null;
+    applyDeckMedia(meta, true);
   }
   if (event.type === "ended") {
     mediaService.setPlayState({ status: "Paused" });
@@ -237,7 +245,10 @@ const ensureNativeEngine = (): NativeEngine => {
   const outputDevice = store.get("player.outputDevice");
   if (typeof outputDevice === "string" && outputDevice) engine.setOutputDevice(outputDevice);
   engine.setMasterVolume(masterVolume);
-  engine.onEvent((event) => handleNativeEvent(event));
+  const generation = ++engineGeneration;
+  engine.onEvent((event) => {
+    if (nativeEngine && engineGeneration === generation) handleNativeEvent(event);
+  });
   nativeEngine = engine;
   return engine;
 };
@@ -324,6 +335,7 @@ export const enable = async (
       tempo: 1,
     };
     const metadata = await engine.loadDeck("a", payload.source, {
+      ...cueOptions(payload.track),
       startMs: payload.positionMs ?? 0,
       gain: meta.gain,
       tempo: 1,
@@ -365,10 +377,11 @@ export const enable = async (
     deckMeta[1] = null;
     try {
       const player = getPlayer();
-      await player.load(payload.source, payload.playing !== false);
-      if (payload.positionMs && payload.positionMs > 0) {
-        await player.seek(payload.positionMs / 1000);
-      }
+      beginPlaybackLoad(payload.track);
+      await player.load(payload.source, false);
+      const target = toEnginePositionMs(payload.positionMs ?? 0);
+      if (target > 0) await player.seek(target / 1000);
+      if (payload.playing !== false) await player.play();
     } catch (restoreError) {
       playerLog.warn("Auto DJ enable failed and normal playback restore failed:", restoreError);
     }
@@ -414,17 +427,17 @@ export const disable = async (): Promise<
       const metaTrack = handoff.track;
       beginPlaybackLoad(metaTrack ?? null);
       const player = getPlayer();
-      const metadata = await player.load(handoff.source, handoff.isPlaying);
-      if (handoff.positionMs > 0) {
-        await player.seek(handoff.positionMs / 1000);
-      }
+      const metadata = await player.load(handoff.source, false);
+      const target = toEnginePositionMs(handoff.positionMs);
+      if (target > 0) await player.seek(target / 1000);
+      if (handoff.isPlaying) await player.play();
       if (metaTrack) {
         applyDeckMedia(
           {
             track: metaTrack,
             trackId: metaTrack.id,
             source: handoff.source,
-            durationMs: Math.round(metadata.duration * 1000) || handoff.durationMs,
+            durationMs: toDisplayDurationMs(Math.round(metadata.duration * 1000)) || handoff.durationMs,
             gain: 1,
             tempo: 1,
             detail: handoff.detail ?? toTrackDetail(metadata),
@@ -460,6 +473,7 @@ export const loadDeck = async (
     const slot = slotOf(payload.deck);
     const seq = bumpSlotLoad(slot);
     const metadata = await engine.loadDeck(payload.deck, payload.source, {
+      ...cueOptions(payload.track),
       startMs: payload.startMs ?? 0,
       gain: payload.gain ?? 1,
       tempo: payload.tempo ?? 1,
@@ -494,12 +508,15 @@ export const prepareNext = async (
   let nextDeck: DjDeckId | null = null;
   let nextSeq = 0;
   try {
-    const engine = ensureNativeEngine();
+    const engine = nativeEngine;
+    if (!engine) return fail("Auto DJ engine is not active");
     const status = engine.getStatus();
+    if (status.phase === "mixing") return fail("MIX_IN_PROGRESS");
     nextDeck = status.activeDeck === "a" ? "b" : "a";
     const slot = slotOf(nextDeck);
     nextSeq = bumpSlotLoad(slot);
     const metadata = await engine.loadDeck(nextDeck, payload.source, {
+      ...cueOptions(payload.track),
       startMs: payload.startMs,
       gain: payload.gain,
       tempo: payload.tempo,
@@ -520,7 +537,7 @@ export const prepareNext = async (
       tempo: payload.tempo,
       detail,
     };
-    return { success: true, data: { deck: nextDeck, detail } };
+    return { success: true, data: { deck: nextDeck } };
   } catch (error) {
     if (nextDeck && nativeEngine && slotLoadSeq[slotOf(nextDeck)] === nextSeq) {
       clearSlot(nextDeck);
@@ -534,6 +551,15 @@ export const scheduleTransition = (
 ): { success: true } | { success: false; error: string } => {
   if (!nativeEngine) return fail("Auto DJ engine is not active");
   try {
+    const status = nativeEngine.getStatus();
+    if (
+      status.phase === "mixing" ||
+      status.activeDeck !== plan.outgoingDeck ||
+      deckMeta[slotOf(plan.outgoingDeck)]?.trackId !== plan.outgoingTrackId ||
+      deckMeta[slotOf(plan.incomingDeck)]?.trackId !== plan.incomingTrackId
+    ) {
+      return fail("LOAD_SUPERSEDED");
+    }
     nativeEngine.scheduleTransition({
       kind: plan.kind,
       outgoingDeck: plan.outgoingDeck,
@@ -569,6 +595,7 @@ export const seekActive = async (
     const status = nativeEngine.getStatus();
     activeSlot = status.activeDeck === "b" ? 1 : 0;
     const meta = deckMeta[activeSlot];
+    deckMeta[1 - activeSlot] = null;
     if (meta) meta.durationMs = Math.max(meta.durationMs, status.durationMs);
     sendToMain("player:event", {
       type: "position",
@@ -770,6 +797,7 @@ export const loadCurrentTrack = async (
     sendToMain("player:event", loadingEvent);
     wsBroadcast(loadingEvent);
     const metadata = await engine.loadDeck(targetDeck, source, {
+      ...cueOptions(authoritative),
       startMs: 0,
       gain: 1,
       tempo: 1,

@@ -119,6 +119,7 @@ impl MixPlan {
 pub(crate) struct DeckLoadOptions {
     pub source: String,
     pub start_ms: f64,
+    pub cue: Option<(f64, f64)>,
     pub gain: f32,
     pub tempo: f32,
     pub track_id: Option<String>,
@@ -132,6 +133,7 @@ pub(crate) struct LoadedDeckInfo {
 }
 
 struct MixerDeck {
+    cue_end_ms: Option<f64>,
     reader: DecoderSource,
     shared: Arc<Shared>,
     tempo_proc: Arc<Mutex<StretchProcessor>>,
@@ -149,7 +151,8 @@ struct MixerDeck {
 
 impl MixerDeck {
     fn pull_frame(&mut self, channels: usize, out: &mut [f32]) -> bool {
-        if self.finished {
+        if self.finished || self.cue_end_ms.is_some_and(|end| self.source_ms >= end) {
+            self.finished = true;
             out[..channels].fill(0.0);
             return false;
         }
@@ -555,6 +558,11 @@ impl MixSource {
         }
         if eof {
             self.handle_active_eof();
+            if self.active != active {
+                // 无缝切换时由新音轨填充当前帧，避免插入静音样本。
+                self.render_active_frame();
+                return;
+            }
         }
         self.limiter.process_frame(&mut self.scratch.mix[..channels]);
         let start = self.write_pos;
@@ -719,9 +727,6 @@ impl MixSource {
             self.active = incoming;
             self.transition = None;
             self.pending_plan = None;
-            self.telemetry
-                .transition_completed
-                .store(true, Ordering::Release);
             if plan.restore_tempo_ms > 0.0 && (ratio - 1.0).abs() > 1e-4 {
                 let duration_frames = ((plan.restore_tempo_ms / 1000.0)
                     * self.sample_rate as f64)
@@ -822,6 +827,7 @@ impl MixSource {
 
     fn fill_block(&mut self) {
         self.drain_commands();
+        let outgoing = self.active;
         self.update_restore_ramp();
         self.buffer.clear();
         self.buffer.resize(BLOCK_FRAMES * self.channels, 0.0);
@@ -835,6 +841,10 @@ impl MixSource {
             }
         }
         self.update_telemetry();
+        // 仅渲染期间的换台属于自动交接，先发布新台的位置再通知监控线程。
+        if self.active != outgoing {
+            self.telemetry.transition_completed.store(true, Ordering::Release);
+        }
         self.buffer_pos = 0;
     }
 }
@@ -865,6 +875,7 @@ struct EngineOutput {
 
 #[derive(Default)]
 struct DeckRecord {
+    cue: Option<(f64, f64)>,
     source: String,
     track_id: Option<String>,
     duration_ms: f64,
@@ -1032,6 +1043,7 @@ impl EngineCore {
                 let mut last_output_failed = false;
                 let mut last_position_emit = Instant::now() - POSITION_EVENT_INTERVAL;
                 while !stop.load(Ordering::Relaxed) {
+                    let completed = telemetry.transition_completed.swap(false, Ordering::AcqRel);
                     let phase = telemetry.phase.load(Ordering::Acquire);
                     let active = telemetry.active_deck.load(Ordering::Acquire) as usize;
                     let progress = telemetry.progress();
@@ -1072,22 +1084,20 @@ impl EngineCore {
                             incoming_track_id: track_ids[incoming].clone(),
                         });
                     }
-                    if last_phase == PHASE_MIXING && phase != PHASE_MIXING && phase != PHASE_IDLE {
-                        if telemetry.transition_completed.swap(false, Ordering::AcqRel) {
-                            emit(DjEvent {
-                                event_type: "transitionCompleted".to_string(),
-                                state: None,
-                                active_deck: Some(active),
-                                phase: Some(phase),
-                                position_ms: Some(telemetry.position_ms(active)),
-                                duration_ms: Some(duration_ms),
-                                progress: Some(0.0),
-                                transition_kind: transition_kind.clone(),
-                                track_id: track_ids[active].clone(),
-                                outgoing_track_id: None,
-                                incoming_track_id: None,
-                            });
-                        }
+                    if completed && phase != PHASE_IDLE {
+                        emit(DjEvent {
+                            event_type: "transitionCompleted".to_string(),
+                            state: None,
+                            active_deck: Some(active),
+                            phase: Some(phase),
+                            position_ms: Some(telemetry.position_ms(active)),
+                            duration_ms: Some(duration_ms),
+                            progress: Some(0.0),
+                            transition_kind: transition_kind.clone(),
+                            track_id: track_ids[active].clone(),
+                            outgoing_track_id: None,
+                            incoming_track_id: None,
+                        });
                     }
                     if phase == PHASE_ENDED && (!last_ended || (ended && last_phase != PHASE_ENDED)) {
                         emit(DjEvent {
@@ -1268,7 +1278,9 @@ impl DjEngine {
         };
 
         let source = options.source.clone();
+        let cue = options.cue;
         let start_ms = options.start_ms.max(0.0);
+        let seek_ms = start_ms + cue.map_or(0.0, |(start, _)| start);
         let gain = if options.gain.is_finite() {
             options.gain.clamp(0.05, 4.0)
         } else {
@@ -1287,15 +1299,15 @@ impl DjEngine {
             Option<HttpCancelHandle>,
         )> {
             let mut prepared = decoder::prepare_decode(&source, cover_dir.as_deref(), handle.clone())?;
-            if start_ms > 1.0 && !prepared.seek(start_ms / 1000.0) {
-                // seek 失败时从头播放，避免预载直接失败
+            if seek_ms > 0.0 && !prepared.seek(seek_ms / 1000.0) {
+                anyhow::bail!("Failed to seek Auto DJ source");
             }
             let shared = Shared::new(sample_rate, channels);
             let equalizer = Arc::new(Mutex::new(Equalizer::new(sample_rate, channels)));
             let tempo_proc = Arc::new(Mutex::new(StretchProcessor::new(channels, sample_rate)));
             tempo_proc.lock().set_force_process(true);
             tempo_proc.lock().set_speed(tempo);
-            let (metadata, thread, cancel) = decoder::start_prepared_decode(
+            let (mut metadata, thread, cancel) = decoder::start_prepared_decode(
                 prepared,
                 Arc::clone(&shared),
                 equalizer,
@@ -1306,9 +1318,13 @@ impl DjEngine {
                 let _ = thread.join();
                 anyhow::bail!("Failed to decode Auto DJ source: {source}");
             }
+            if let Some((start, end)) = cue {
+                metadata.duration_secs = (end - start) / 1000.0;
+            }
             let duration_ms = metadata.duration_secs * 1000.0;
             let reader = DecoderSource::new(Arc::clone(&shared), Arc::new(FftAnalyzer::new()));
             let deck = MixerDeck {
+                cue_end_ms: cue.map(|(start, end)| end - start),
                 reader,
                 shared: Arc::clone(&shared),
                 tempo_proc: Arc::clone(&tempo_proc),
@@ -1359,6 +1375,7 @@ impl DjEngine {
                     old_cleanup = Some(old);
                 }
                 core.decks[slot] = DeckRecord {
+                    cue,
                     source: options.source.clone(),
                     track_id: options.track_id.clone(),
                     duration_ms,
@@ -1683,17 +1700,12 @@ impl DjEngine {
         let target = {
             let mut core = self.core.lock();
             let telemetry = &core.telemetry;
-            let phase = telemetry.phase.load(Ordering::Acquire);
-            let active = telemetry.active_deck.load(Ordering::Acquire) as usize;
-            let progress = telemetry.progress();
-            let dominant = if phase == PHASE_MIXING && progress >= 0.5 {
-                1 - active
-            } else {
-                active
-            };
+            // 进度条始终对应交接前的曲目，拖动时取消混音并保留该曲目。
+            let dominant = telemetry.active_deck.load(Ordering::Acquire) as usize;
             if !core.decks[dominant].loaded {
                 return Err(anyhow!("No Auto DJ deck is available for seeking"));
             }
+            let cue = core.decks[dominant].cue;
             let source = core.decks[dominant].source.clone();
             let gain = core.decks[dominant].gain;
             let track_id = core.decks[dominant].track_id.clone();
@@ -1713,13 +1725,14 @@ impl DjEngine {
                 let mut monitor = core.monitor_shared.lock();
                 monitor.decks[other] = DeckMonitorMeta::default();
             }
-            (dominant, other, source, gain, track_id, other_record)
+            (dominant, other, source, gain, track_id, cue, other_record)
         };
-        let (dominant, _other, source, gain, track_id, other_record) = target;
+        let (dominant, _other, source, gain, track_id, cue, other_record) = target;
         stop_deck_async(other_record);
         let options = DeckLoadOptions {
             source,
             start_ms: position_ms,
+            cue,
             gain,
             tempo: 1.0,
             track_id,
@@ -1805,6 +1818,66 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gapless_cue_switches_publish_once_per_deck_change() {
+        let (_tx, rx) = mpsc::channel();
+        let telemetry = Arc::new(MixerTelemetry::new());
+        let mut mixer = MixSource::new(rx, Arc::clone(&telemetry), 48_000, 2);
+        let deck = || {
+            let shared = Shared::new(48_000, 2);
+            shared.push_output(crate::shared::AudioChunk {
+                player_samples: vec![0.1; 2048],
+                fft_samples: Vec::new(),
+                source_sample_count: 2048,
+            });
+            MixerDeck {
+                reader: DecoderSource::new(Arc::clone(&shared), Arc::new(FftAnalyzer::new())),
+                shared,
+                tempo_proc: Arc::new(Mutex::new(StretchProcessor::new(2, 48_000))),
+                bass: BassSplitter::new(48_000, 2),
+                gain: 1.0,
+                start_ms: 0.0,
+                duration_ms: 1000.0,
+                cue_end_ms: None,
+                source_ms: 0.0,
+                tempo: 1.0,
+                current_speed: 1.0,
+                track_id: None,
+                source: String::new(),
+                finished: false,
+            }
+        };
+        mixer.slots[0] = Some(deck());
+        for incoming in [1, 0] {
+            let outgoing = 1 - incoming;
+            let current = mixer.slots[outgoing].as_mut().unwrap();
+            current.cue_end_ms = Some(current.source_ms + 1.0);
+            mixer.slots[incoming] = Some(deck());
+            mixer.pending_plan = Some(PendingPlan {
+                outgoing,
+                incoming,
+                plan: MixPlan {
+                    kind: "gapless".into(),
+                    duration_ms: 0.0,
+                    mix_start_ms: 0.0,
+                    incoming_tempo_ratio: 1.0,
+                    restore_tempo_ms: 0.0,
+                    bass_swap: false,
+                    vocal_ducking: false,
+                    fade_curve_exponent: 1.0,
+                    beat_matched: false,
+                },
+            });
+            mixer.fill_block();
+            assert!(telemetry.transition_completed.swap(false, Ordering::AcqRel));
+            assert_eq!(telemetry.active_deck.load(Ordering::Acquire) as usize, incoming);
+            assert_eq!(telemetry.phase.load(Ordering::Acquire), PHASE_PLAYING);
+            assert!(mixer.buffer.iter().all(|sample| *sample > 0.0));
+            mixer.fill_block();
+            assert!(!telemetry.transition_completed.load(Ordering::Acquire));
+        }
+    }
 
     #[test]
     fn mix_plan_normalization_limits_range() {

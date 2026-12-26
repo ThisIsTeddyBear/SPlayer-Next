@@ -74,7 +74,7 @@ export declare class AutoDjEngine {
 }
 
 /** 异步分析音源，返回节拍、调式、能量、结构与演唱活动 */
-export declare function analyzeAudio(source: string, fingerprint: string): Promise<JsTrackAnalysis>
+export declare function analyzeAudio(source: string, fingerprint: string, cueStartMs?: number | undefined | null, cueEndMs?: number | undefined | null): Promise<JsTrackAnalysis>
 
 export interface JsCamelotKey {
   number: number
@@ -143,6 +143,8 @@ export interface JsTrackAnalysis {
 }
 
 export interface JsDjDeckLoadOptions {
+  cueStartMs?: number
+  cueEndMs?: number
   startMs?: number
   gain?: number
   tempo?: number

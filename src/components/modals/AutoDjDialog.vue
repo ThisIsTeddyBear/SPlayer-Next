@@ -2,7 +2,9 @@
 import type { AutoDjMode, TransitionDurationSetting } from "@shared/types/autoDj";
 import { AUTO_DJ_MODE_LIST } from "@shared/utils/autoDjModes";
 import { useAutoDjStore } from "@/stores/autoDj";
-import { setEnabled } from "@/services/autoDj/controller";
+import { queue } from "@/stores/queue";
+import { useStatusStore } from "@/stores/status";
+import { lockNextTrack, mixNow, setEnabled } from "@/services/autoDj/controller";
 
 defineProps<{ open: boolean }>();
 
@@ -11,6 +13,36 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 const store = useAutoDjStore();
 const toggling = ref(false);
+const status = useStatusStore();
+const query = ref("");
+const directions = ["auto", "rise", "fall"] as const;
+const choices = computed(() => {
+  const filter = query.value.trim().toLowerCase();
+  const result = [];
+  const seen = new Set([status.currentTrack?.id]);
+  for (const track of queue.value) {
+    if (seen.has(track.id)) continue;
+    seen.add(track.id);
+    const label = [track.title, ...track.artists.map((artist) => artist.name)].join(" · ");
+    if (filter && !label.toLowerCase().includes(filter)) continue;
+    result.push({ value: track.id, label });
+    if (result.length === 50) break;
+  }
+  return result;
+});
+const locked = computed(() => store.lockedId && queue.value.find((t) => t.id === store.lockedId));
+const compatibility = computed(() => {
+  const scores = store.upcoming?.compatibility;
+  if (!scores) return [];
+  const next = store.upcoming?.analysis;
+  const current = store.currentAnalysis;
+  const values = [{ label: t("autoDj.energy"), score: scores.energy }];
+  if (current?.bpm && next?.bpm) values.unshift({ label: t("autoDj.bpm"), score: scores.bpm });
+  if (store.harmonicMixing && current?.key && next?.key) {
+    values.unshift({ label: t("autoDj.key"), score: scores.harmonic });
+  }
+  return values;
+});
 
 const TRANSITION_OPTIONS: TransitionDurationSetting[] = ["auto", 2, 4, 8, 16];
 
@@ -58,6 +90,84 @@ const setTransition = (value: TransitionDurationSetting): void => {
           <span class="text-xs text-on-surface-variant/70">{{ t("autoDj.enableTip") }}</span>
         </div>
         <SSwitch :model-value="store.enabled" :disabled="toggling" @update:model-value="onToggle" />
+      </div>
+
+      <div
+        v-if="store.enabled"
+        class="flex flex-col gap-2 rounded-xl bg-on-surface/5 p-3 text-xs text-on-surface-variant"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span>
+            {{ store.currentAnalysis ? `${t("autoDj.bpm")}: ${bpm ?? "--"}` : t("autoDj.noAnalysis") }}
+          </span>
+          <span v-if="camelot">
+            {{ t("autoDj.key") }}: {{ camelot }}
+            <template v-if="musicalKey"> / {{ musicalKey }}</template>
+          </span>
+        </div>
+        <div v-if="store.upcoming" class="flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="truncate">
+              {{ store.phase === "mixing" ? t("autoDj.mixing") : t("autoDj.upcoming") }}:
+              {{ store.upcoming.track.title }}
+            </span>
+            <span v-if="store.upcoming.plan" class="shrink-0">
+              {{ t(`autoDj.transitionKind.${store.upcoming.plan.kind}`) }}
+              <template v-if="store.upcoming.plan.transitionBars > 0">
+                · {{ store.upcoming.plan.transitionBars }}
+              </template>
+            </span>
+          </div>
+          <div v-if="compatibility.length" class="flex flex-wrap gap-2 tabular-nums">
+            {{ t("autoDj.compatibility") }}
+            <span v-for="item in compatibility" :key="item.label">
+              {{ item.label }} {{ Math.round(item.score * 100) }}%
+            </span>
+          </div>
+          <SButton
+            v-if="store.phase === 'armed'"
+            size="small"
+            type="primary"
+            :disabled="!status.isPlaying"
+            @click="mixNow"
+          >
+            {{ t("autoDj.mixNow") }}
+          </SButton>
+          <div v-if="store.phase === 'mixing'" class="h-1 rounded-full bg-on-surface/10 overflow-hidden">
+            <div
+              class="h-full bg-primary"
+              :style="{ width: `${Math.round(store.transitionProgress * 100)}%` }"
+            />
+          </div>
+        </div>
+        <div v-else-if="store.phase === 'preparing'" class="flex items-center gap-2">
+          <SLoading class="text-sm" />
+          {{ t("autoDj.preparing") }}
+        </div>
+        <div v-else class="opacity-70">{{ t("autoDj.idle") }}</div>
+        <div v-if="queue.length" class="flex items-center gap-2">
+          <progress class="min-w-0 flex-1" :max="queue.length" :value="store.analyzed" />
+          {{ t("autoDj.ready", { count: store.analyzed, total: queue.length }) }}
+        </div>
+      </div>
+      <div v-if="store.error" class="text-xs text-error" role="alert">
+        {{ t("autoDj.error", { message: store.error }) }}
+      </div>
+      <div v-if="store.enabled && queue.length > 1 && store.phase !== 'mixing'" class="grid gap-2">
+        <span class="text-sm text-on-surface">{{ t("autoDj.lock") }}</span>
+        <div v-if="locked" class="flex items-center justify-between gap-2">
+          <span class="truncate">{{ locked.title }}</span>
+          <SButton size="small" @click="lockNextTrack('')">{{ t("autoDj.unlock") }}</SButton>
+        </div>
+        <template v-else>
+          <SInput v-model="query" clearable size="small" :placeholder="t('autoDj.search')" />
+          <SSelect
+            :options="choices"
+            :placeholder="choices.length ? t('autoDj.choose') : t('autoDj.noResults')"
+            :disabled="!choices.length"
+            @update:model-value="lockNextTrack(String($event))"
+          />
+        </template>
       </div>
 
       <div class="flex flex-col gap-2.5">
@@ -111,48 +221,23 @@ const setTransition = (value: TransitionDurationSetting): void => {
         <SSwitch v-model="store.harmonicMixing" />
       </div>
 
-      <div
-        v-if="store.enabled"
-        class="flex flex-col gap-2 rounded-xl bg-on-surface/5 p-3 text-xs text-on-surface-variant"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span>
-            {{ store.currentAnalysis ? `${t("autoDj.bpm")}: ${bpm ?? "--"}` : t("autoDj.noAnalysis") }}
-          </span>
-          <span v-if="camelot">
-            {{ t("autoDj.key") }}: {{ camelot }}
-            <template v-if="musicalKey"> / {{ musicalKey }}</template>
-          </span>
-        </div>
-        <div v-if="store.upcoming" class="flex flex-col gap-1">
-          <div class="flex items-center justify-between gap-2">
-            <span class="truncate">
-              {{ store.phase === "mixing" ? t("autoDj.mixing") : t("autoDj.upcoming") }}:
-              {{ store.upcoming.track.title }}
-            </span>
-            <span v-if="store.upcoming.plan" class="shrink-0">
-              {{ t(`autoDj.transitionKind.${store.upcoming.plan.kind}`) }}
-              <template v-if="store.upcoming.plan.transitionBars > 0">
-                · {{ store.upcoming.plan.transitionBars }}
-              </template>
-            </span>
-          </div>
-          <div v-if="store.phase === 'mixing'" class="h-1 rounded-full bg-on-surface/10 overflow-hidden">
-            <div
-              class="h-full bg-primary"
-              :style="{ width: `${Math.round(store.transitionProgress * 100)}%` }"
-            />
-          </div>
-        </div>
-        <div v-else-if="store.phase === 'preparing'" class="flex items-center gap-2">
-          <SLoading class="text-sm" />
-          {{ t("autoDj.preparing") }}
-        </div>
-        <div v-else class="opacity-70">{{ t("autoDj.idle") }}</div>
-        <div v-if="store.error" class="text-error">
-          {{ t("autoDj.error", { message: store.error }) }}
+      <div class="flex flex-col gap-2">
+        <span class="text-sm text-on-surface">{{ t("autoDj.energyDirection") }}</span>
+        <div class="grid grid-cols-3 gap-1">
+          <SButton
+            v-for="direction in directions"
+            :key="direction"
+            :type="store.energyDirection === direction ? 'primary' : 'default'"
+            :variant="store.energyDirection === direction ? 'secondary' : 'ghost'"
+            size="small"
+            @click="store.energyDirection = direction"
+          >
+            {{ t(`autoDj.${direction}`) }}
+          </SButton>
         </div>
       </div>
+
+      <AutoDjSession v-if="open" />
     </div>
   </SDialog>
 </template>

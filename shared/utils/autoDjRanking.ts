@@ -142,13 +142,13 @@ const scoreHarmonic = (
 const scoreEnergy = (
   currentEnergy: number | null,
   nextEnergy: number | null,
-  profile: AutoDjModeProfile,
+  bias: number,
 ): { score: number; reason: string } => {
   if (nextEnergy === null) {
     return { score: NEUTRAL_SCORE, reason: "missing-energy" };
   }
   const baseline = currentEnergy ?? 0.5;
-  const target = Math.max(0, Math.min(1, baseline + profile.energyTargetBias));
+  const target = Math.max(0, Math.min(1, baseline + bias));
   const diff = Math.abs(nextEnergy - target);
   const score = Math.max(0, 1 - diff * 1.35);
   return { score, reason: diff <= 0.12 ? "energy-target" : "energy-off" };
@@ -236,6 +236,12 @@ export const rankCandidates = (
 ): AutoDjRankedCandidate[] => {
   const profile = getModeProfile(context.mode);
   const weights = profile.weights;
+  const bias =
+    context.energyDirection === "rise"
+      ? 0.08
+      : context.energyDirection === "fall"
+        ? -0.08
+        : profile.energyTargetBias;
   const currentBpm = context.currentAnalysis?.beatGrid?.bpm ?? context.currentAnalysis?.bpm ?? 0;
   const currentCamelot = context.currentAnalysis?.key?.camelot ?? null;
   const currentEnergy =
@@ -252,7 +258,7 @@ export const rankCandidates = (
       candidateCamelot(candidate),
       context.harmonicMixing,
     );
-    const energy = scoreEnergy(currentEnergy, candidateEnergy(candidate), profile);
+    const energy = scoreEnergy(currentEnergy, candidateEnergy(candidate), bias);
     const genre = scoreGenre(context.currentTrack, candidate.track);
     const preference = scorePreference(context, candidate, profile);
     const breakdown: AutoDjScoreBreakdown = {
@@ -262,12 +268,16 @@ export const rankCandidates = (
       genre: genre.score,
       preference: preference.score,
     };
-    const score =
+    const weighted =
       breakdown.bpm * weights.bpm +
       breakdown.harmonic * weights.harmonic +
       breakdown.energy * weights.energy +
       breakdown.genre * weights.genre +
       breakdown.preference * weights.preference;
+    const score =
+      context.energyDirection && context.energyDirection !== "auto"
+        ? weighted * 0.65 + energy.score * 0.35
+        : weighted;
     const reasons = [
       bpm.reason,
       harmonic.reason,

@@ -158,8 +158,14 @@ fn to_js_analysis(result: AnalysisResult, fingerprint: String) -> JsTrackAnalysi
 
 /// 异步分析音源（本地文件或 HTTP 流），返回节拍、调式、能量、结构与演唱活动
 #[napi]
-pub async fn analyze_audio(source: String, fingerprint: String) -> Result<JsTrackAnalysis> {
-    let result = tokio::task::spawn_blocking(move || analysis::analyze_source(&source))
+pub async fn analyze_audio(
+    source: String,
+    fingerprint: String,
+    cue_start_ms: Option<f64>,
+    cue_end_ms: Option<f64>,
+) -> Result<JsTrackAnalysis> {
+    let cue = cue_start_ms.zip(cue_end_ms).filter(|(start, end)| *start >= 0.0 && end > start);
+    let result = tokio::task::spawn_blocking(move || analysis::analyze_source(&source, cue))
         .await
         .map_err(|error| Error::from_reason(format!("analysis task join error: {error}")))?;
     let result = result.map_err(|error| {
@@ -171,6 +177,8 @@ pub async fn analyze_audio(source: String, fingerprint: String) -> Result<JsTrac
 
 #[napi(object)]
 pub struct JsDjDeckLoadOptions {
+    pub cue_start_ms: Option<f64>,
+    pub cue_end_ms: Option<f64>,
     pub start_ms: Option<f64>,
     pub gain: Option<f64>,
     pub tempo: Option<f64>,
@@ -378,6 +386,8 @@ impl AutoDjEngine {
     ) -> Result<JsMusicMetadata> {
         let slot = slot_from_deck(&deck)?;
         let options = options.unwrap_or(JsDjDeckLoadOptions {
+            cue_start_ms: None,
+            cue_end_ms: None,
             start_ms: None,
             gain: None,
             tempo: None,
@@ -386,6 +396,8 @@ impl AutoDjEngine {
             cover_cache_dir: None,
         });
         let load_options = DeckLoadOptions {
+            cue: options.cue_start_ms.zip(options.cue_end_ms)
+                .filter(|(start, end)| *start >= 0.0 && end > start),
             source,
             start_ms: options.start_ms.unwrap_or(0.0),
             gain: options.gain.unwrap_or(1.0) as f32,

@@ -1,4 +1,6 @@
+import type { Track } from "@shared/types/player";
 import type {
+  EnergyDirection,
   AutoDjMode,
   AutoDjRuntimeState,
   AutoDjSettings,
@@ -13,6 +15,11 @@ export const useAutoDjStore = defineStore("autoDj", () => {
   const transitionBars = ref<TransitionDurationSetting>("auto");
   const beatMatching = ref(true);
   const harmonicMixing = ref(true);
+
+  const energyDirection = ref<EnergyDirection>("auto");
+  const lockedId = ref("");
+  const session = shallowRef<Track[]>([]);
+  const analyzed = ref(0);
 
   const engineActive = ref(false);
   const phase = ref<AutoDjRuntimeState["phase"]>("idle");
@@ -42,6 +49,10 @@ export const useAutoDjStore = defineStore("autoDj", () => {
     transitionBars,
     beatMatching,
     harmonicMixing,
+    energyDirection,
+    lockedId,
+    session,
+    analyzed,
     engineActive,
     phase,
     currentAnalysis,
@@ -54,6 +65,6 @@ export const useAutoDjStore = defineStore("autoDj", () => {
 }, {
   persist: {
     storage: localStorage,
-    pick: ["enabled", "mode", "transitionBars", "beatMatching", "harmonicMixing"],
+    pick: ["enabled", "mode", "transitionBars", "beatMatching", "harmonicMixing", "energyDirection"],
   },
 });

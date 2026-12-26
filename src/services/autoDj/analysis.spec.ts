@@ -30,6 +30,13 @@ describe("auto DJ analysis fingerprint", () => {
     ).not.toBe(original);
   });
 
+  it("distinguishes CUE segments in the same audio file", () => {
+    const cue = { ...baseTrack, cueStartMs: 0, cueEndMs: 30000 };
+    expect(buildAnalysisFingerprint(cue)).not.toBe(
+      buildAnalysisFingerprint({ ...cue, cueStartMs: 30000, cueEndMs: 60000 }),
+    );
+  });
+
   it("hashes strings deterministically", () => {
     expect(hashString("abc")).toBe(hashString("abc"));
     expect(hashString("abc")).not.toBe(hashString("abd"));

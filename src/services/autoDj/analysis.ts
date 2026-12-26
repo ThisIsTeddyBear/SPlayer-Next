@@ -3,6 +3,10 @@ import type { TrackAnalysis, TrackAnalysisSummary } from "@shared/types/autoDj";
 import { AUTO_DJ_ANALYSIS_SCHEMA_VERSION } from "@shared/types/autoDj";
 import { useAutoDjStore } from "@/stores/autoDj";
 
+// 只索引当前队列，队列替换后丢弃旧指纹和计数。
+let indexedQueue: WeakRef<readonly Track[]> | null = null;
+const pendingCounts = new Map<string, number>();
+
 const MAX_MEMORY_CACHE_ENTRIES = 200;
 const MAX_SUMMARY_CACHE_ENTRIES = 5_000;
 const analysisMemoryCache = new Map<string, TrackAnalysis>();
@@ -33,6 +37,7 @@ export const buildAnalysisFingerprint = (track: Track): string => {
     track.mediaId ?? "",
     track.path ?? "",
     track.cueAudioPath ?? "",
+    ...(track.cueEndMs ? ["segment"] : []),
     track.cueStartMs ?? "",
     track.cueEndMs ?? "",
     track.fileSize ?? "",
@@ -55,6 +60,11 @@ export const summaryFromAnalysis = (analysis: TrackAnalysis): TrackAnalysisSumma
 };
 
 const rememberSummary = (fingerprint: string, summary: TrackAnalysisSummary): void => {
+  const count = pendingCounts.get(fingerprint);
+  if (count) {
+    pendingCounts.delete(fingerprint);
+    useAutoDjStore().analyzed += count;
+  }
   summaryMemoryCache.delete(fingerprint);
   summaryMemoryCache.set(fingerprint, summary);
   while (summaryMemoryCache.size > MAX_SUMMARY_CACHE_ENTRIES) {
@@ -85,14 +95,17 @@ export const getRememberedSummary = (track: Track): TrackAnalysisSummary | null 
  * @param tracks - 队列音轨
  */
 export const fetchSummariesForTracks = async (tracks: readonly Track[]): Promise<void> => {
-  const missing: string[] = [];
-  const seen = new Set<string>();
+  if (indexedQueue?.deref() === tracks) return;
+  indexedQueue = new WeakRef(tracks);
+  pendingCounts.clear();
+  let ready = 0;
   for (const track of tracks) {
     const fingerprint = buildAnalysisFingerprint(track);
-    if (summaryMemoryCache.has(fingerprint) || seen.has(fingerprint)) continue;
-    seen.add(fingerprint);
-    missing.push(fingerprint);
+    if (summaryMemoryCache.has(fingerprint)) ready++;
+    else pendingCounts.set(fingerprint, (pendingCounts.get(fingerprint) ?? 0) + 1);
   }
+  useAutoDjStore().analyzed = ready;
+  const missing = [...pendingCounts.keys()];
   if (missing.length === 0) return;
   try {
     const result = await window.api.autoDj.getSummaries(missing);
@@ -142,7 +155,13 @@ export const analyzeTrackForAutoDj = async (
   if (!source) return null;
   const fingerprint = buildAnalysisFingerprint(track);
   try {
-    const result = await window.api.autoDj.analyze(source, fingerprint, track.id);
+    const result = await window.api.autoDj.analyze(
+      source,
+      fingerprint,
+      track.id,
+      track.cueStartMs,
+      track.cueEndMs,
+    );
     if (!result.success || !result.data) return null;
     const analysis = { ...result.data, fingerprint };
     rememberAnalysis(fingerprint, analysis);
@@ -154,6 +173,8 @@ export const analyzeTrackForAutoDj = async (
 };
 
 export const clearAnalysisMemoryCache = (): void => {
+  pendingCounts.clear();
+  indexedQueue = null;
   analysisMemoryCache.clear();
   summaryMemoryCache.clear();
 };

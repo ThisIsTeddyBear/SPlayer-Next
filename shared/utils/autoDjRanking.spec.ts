@@ -64,6 +64,16 @@ const baseContext = () => ({
 });
 
 describe("auto DJ ranking", () => {
+  it("moves the energy target relative to each current song", () => {
+    const choices = [0.52, 0.68].map((energy, queueIndex) => ({
+      track: makeTrack(String(energy)),
+      queueIndex,
+      analysis: makeAnalysis(120, { energy }),
+    }));
+    expect(rankCandidates({ ...baseContext(), energyDirection: "rise" }, choices)[0].queueIndex).toBe(1);
+    expect(rankCandidates({ ...baseContext(), energyDirection: "fall" }, choices)[0].queueIndex).toBe(0);
+  });
+
   it("uses the documented 35/25/20/10/10 weights for Smart Mix", () => {
     const profile = getModeProfile("smart");
     expect(profile.weights).toEqual({

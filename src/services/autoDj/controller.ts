@@ -8,7 +8,6 @@ import type {
   AutoDjRankedCandidate,
   TransitionKind,
   TrackAnalysis,
-  TrackAnalysisSummary,
 } from "@shared/types/autoDj";
 import { useAutoDjStore } from "@/stores/autoDj";
 import { useStatusStore } from "@/stores/status";
@@ -62,6 +61,7 @@ let scheduleQueued = false;
 let scheduleAbort: AbortController | null = null;
 let warmToken = 0;
 let warmRunning = false;
+let warmCursor = 0;
 const warmAttempted = new Set<string>();
 
 const pushBounded = (list: string[], value: string): void => {
@@ -90,23 +90,10 @@ const recordPlayed = (track: Track): void => {
   }
 };
 
-const collectQueuePool = (
-  currentTrack: Track,
-  currentIndex: number,
-): Array<{ track: Track; queueIndex: number }> => {
-  const entries = queue.queueEntries.value;
-  if (entries.length <= 1) return [];
-  const result: Array<{ track: Track; queueIndex: number }> = [];
-  const seen = new Set<string>([currentTrack.id]);
-  const total = entries.length;
-  for (let offset = 1; offset < total; offset++) {
-    const index = (currentIndex + offset) % total;
-    const track = entries[index]?.track;
-    if (!track || seen.has(track.id)) continue;
-    seen.add(track.id);
-    result.push({ track, queueIndex: index });
-  }
-  return result;
+const recordSessionTrack = (track: Track): void => {
+  const store = useAutoDjStore();
+  if (store.session.at(-1)?.id === track.id) return;
+  store.session = [...store.session.slice(-499), toRaw(track)];
 };
 
 /** 从未分析候选池中按“就近 + 全队列等距抽样”挑选短期分析名单 */
@@ -175,9 +162,8 @@ const pickNextBackgroundTrack = (): Track | null => {
   const status = useStatusStore();
   const currentId = status.currentTrack?.id;
   const total = entries.length;
-  const start = Math.max(0, status.playIndex);
-  for (let offset = 1; offset < total; offset++) {
-    const index = (start + offset) % total;
+  while (warmCursor < total) {
+    const index = warmCursor++;
     const track = entries[index]?.track;
     if (!track || track.id === currentId || track.source !== "local") continue;
     if (getRememberedSummary(track)) continue;
@@ -196,6 +182,7 @@ const pickNextBackgroundTrack = (): Track | null => {
 
 const stopBackgroundWarmup = (): void => {
   ++warmToken;
+  warmCursor = 0;
   warmRunning = false;
 };
 
@@ -327,7 +314,8 @@ const performSchedule = async (): Promise<void> => {
     return;
   }
   if (store.phase === "mixing") return;
-  void window.api.autoDj.cancelTransition();
+  recordSessionTrack(currentTrack);
+  await window.api.autoDj.cancelTransition();
   try {
     await window.api.autoDj.cancelPendingAnalyses();
   } catch {
@@ -343,20 +331,32 @@ const performSchedule = async (): Promise<void> => {
   if (token !== scheduleToken) return;
   store.currentAnalysis = currentAnalysis;
 
-  const pool = collectQueuePool(currentTrack, status.playIndex);
-  if (pool.length === 0) {
-    store.upcoming = null;
-    store.phase = "idle";
-    return;
+  const entries = queue.queueEntries.value;
+  const currentIndex = status.playIndex;
+  const seen = new Set<string>([currentTrack.id]);
+  const cachedCandidates: AutoDjCandidate[] = [];
+  const uncachedCandidates: AutoDjCandidate[] = [];
+  const lockedId = store.lockedId;
+  let locked: AutoDjCandidate | undefined;
+  for (let offset = 1; offset < entries.length; offset++) {
+    const queueIndex = (currentIndex + offset) % entries.length;
+    const track = entries[queueIndex].track;
+    if (seen.has(track.id)) continue;
+    seen.add(track.id);
+    const summary = getRememberedSummary(track);
+    const candidate = { track, queueIndex, summary, analysis: null };
+    if (track.id === lockedId) locked = candidate;
+    if (summary) cachedCandidates.push(candidate);
+    else uncachedCandidates.push(candidate);
   }
-  const poolCandidates: AutoDjCandidate[] = pool.map((item) => ({
-    ...item,
-    analysis: null,
-    summary: getRememberedSummary(item.track),
-  }));
-  const cachedCandidates = poolCandidates.filter((candidate) => candidate.summary !== null);
-  const uncachedCandidates = poolCandidates.filter((candidate) => candidate.summary === null);
+  if (!locked) store.lockedId = "";
   const shortlist = pickAnalysisShortlist(uncachedCandidates, MAX_SHORTLIST_ANALYSES);
+  if (locked && !locked.summary) {
+    const index = shortlist.indexOf(locked);
+    if (index >= 0) shortlist.splice(index, 1);
+    shortlist.unshift(locked);
+    shortlist.length = Math.min(shortlist.length, MAX_SHORTLIST_ANALYSES);
+  }
   const sourceCache = new Map<string, string>();
   const shortlistResults = new Map<string, AutoDjCandidate>();
   const shortlistPromises = shortlist.map((candidate) =>
@@ -382,9 +382,14 @@ const performSchedule = async (): Promise<void> => {
   }
   if (token !== scheduleToken) return;
 
-  const evaluated: AutoDjCandidate[] = [...cachedCandidates, ...shortlistResults.values()];
-  const candidatesForRank = evaluated.length > 0 ? evaluated : poolCandidates;
-  const candidateById = new Map(candidatesForRank.map((candidate) => [candidate.track.id, candidate]));
+  const evaluated = [...cachedCandidates, ...shortlistResults.values()];
+  if (locked && !locked.summary && !shortlistResults.has(lockedId)) evaluated.push(locked);
+  if (evaluated.length < MAX_SELECTION_ATTEMPTS) {
+    for (const candidate of uncachedCandidates) {
+      if (!evaluated.some((item) => item.track.id === candidate.track.id)) evaluated.push(candidate);
+      if (evaluated.length >= MAX_SELECTION_ATTEMPTS) break;
+    }
+  }
   const seed =
     parseInt(
       hashString(
@@ -396,6 +401,7 @@ const performSchedule = async (): Promise<void> => {
     currentTrack,
     currentAnalysis,
     mode: store.mode,
+    energyDirection: store.energyDirection,
     harmonicMixing: store.harmonicMixing,
     beatMatching: store.beatMatching,
     recentTrackIds: [...recentTrackIds],
@@ -404,22 +410,34 @@ const performSchedule = async (): Promise<void> => {
     seed,
     playCounts: Object.fromEntries(playCounts),
   };
-  const ranked: AutoDjRankedCandidate[] = rankCandidates(context, candidatesForRank);
+  const ranked: AutoDjRankedCandidate[] = rankCandidates(context, evaluated);
+  if (locked) {
+    const index = ranked.findIndex((item) => item.track.id === lockedId);
+    if (index > 0) ranked.unshift(...ranked.splice(index, 1));
+  }
   if (ranked.length === 0) {
     store.upcoming = null;
     store.phase = "idle";
     return;
   }
 
-  let selected: AutoDjCandidate | null = null;
-  let selectedSource: string | null = null;
+  const engineStatus = await window.api.autoDj.getStatus();
+  if (token !== scheduleToken) return;
+  if (!engineStatus.success || !engineStatus.data) {
+    store.phase = "idle";
+    return;
+  }
+  if (engineStatus.data.phase === "mixing") return;
+  const outgoingDeck = engineStatus.data.activeDeck;
+  const profile = getModeProfile(store.mode);
+  const currentDurationMs =
+    status.duration || currentTrack.duration || currentAnalysis?.durationMs || 0;
   let attempts = 0;
   for (const item of ranked) {
     if (token !== scheduleToken) return;
     if (attempts >= MAX_SELECTION_ATTEMPTS) break;
     attempts++;
-    const base = candidateById.get(item.track.id);
-    let analysis: TrackAnalysis | null = base?.analysis ?? null;
+    let analysis: TrackAnalysis | null = item.analysis;
     if (!analysis) {
       analysis = await getCachedTrackAnalysis(item.track);
       if (token !== scheduleToken) return;
@@ -436,102 +454,76 @@ const performSchedule = async (): Promise<void> => {
         source = undefined;
       }
     }
-    if (!source) continue;
-    const summary: TrackAnalysisSummary | null =
-      base?.summary ?? getRememberedSummary(item.track) ?? (analysis ? summaryFromAnalysis(analysis) : null);
-    selected = {
-      track: item.track,
-      queueIndex: item.queueIndex,
-      analysis,
-      summary,
-    };
-    selectedSource = source;
-    break;
-  }
-  if (!selected || !selectedSource) {
-    store.upcoming = null;
-    store.phase = "idle";
-    return;
-  }
-  const target = selected;
-  const targetSource = selectedSource;
-
-  const engineStatus = await window.api.autoDj.getStatus();
-  if (token !== scheduleToken) return;
-  const outgoingDeck = engineStatus.success && engineStatus.data ? engineStatus.data.activeDeck : "a";
-  const profile = getModeProfile(store.mode);
-  const currentDurationMs =
-    status.duration || currentTrack.duration || currentAnalysis?.durationMs || 0;
-  const nextDurationMs =
-    target.track.duration || target.analysis?.durationMs || target.summary?.durationMs || 0;
-
-  const basePlan = planTransition({
-    currentAnalysis,
-    nextAnalysis: target.analysis,
-    currentDurationMs,
-    nextDurationMs,
-    settings: store.settings,
-    profile,
-    outgoingDeck,
-    incomingDeck: outgoingDeck === "a" ? "b" : "a",
-  });
-  const fallbackOrder: TransitionKind[] = ["beatmatched", "crossfade", "gapless"];
-  const startIndex = Math.max(0, fallbackOrder.indexOf(basePlan.kind));
-  const kinds: TransitionKind[] = fallbackOrder.slice(startIndex);
-
-  store.phase = "preparing";
-  for (const kind of kinds) {
     if (token !== scheduleToken) return;
-    const plan: AutoDjTransitionPlan = planTransition({
+    if (!source) continue;
+    const summary = getRememberedSummary(item.track);
+    const nextDurationMs =
+      item.track.duration || analysis?.durationMs || summary?.durationMs || 0;
+
+    const input = {
       currentAnalysis,
-      nextAnalysis: target.analysis,
+      nextAnalysis: analysis,
       currentDurationMs,
       nextDurationMs,
       settings: store.settings,
       profile,
       outgoingDeck,
       incomingDeck: outgoingDeck === "a" ? "b" : "a",
-      forceKind: kind,
-    });
-    try {
-      const prepared = await window.api.autoDj.prepareNext({
-        source: targetSource,
-        track: toRaw(target.track),
-        trackId: target.track.id,
-        startMs: plan.incomingStartMs,
-        gain: plan.loudnessGainIncoming,
-        tempo: plan.incomingTempoRatio,
-      });
+    } as const;
+    const basePlan = planTransition(input);
+    const fallbackOrder: TransitionKind[] = ["beatmatched", "crossfade", "gapless"];
+    const startIndex = Math.max(0, fallbackOrder.indexOf(basePlan.kind));
+    const kinds: TransitionKind[] = fallbackOrder.slice(startIndex);
+
+    store.phase = "preparing";
+    for (const kind of kinds) {
       if (token !== scheduleToken) return;
-      if (!prepared.success || !prepared.data) continue;
-      const finalPlan: AutoDjTransitionPlan = {
-        ...plan,
-        outgoingDeck,
-        incomingDeck: prepared.data.deck,
-      };
-      const scheduling = window.api.autoDj.scheduleTransition({
-        ...finalPlan,
-        outgoingTrackId: currentTrack.id,
-        incomingTrackId: target.track.id,
-      });
-      const result = await scheduling;
-      if (token !== scheduleToken) return;
-      if (!result.success) continue;
-      const upcoming: AutoDjUpcomingState = {
-        track: target.track,
-        queueIndex: target.queueIndex,
-        analysis: target.analysis,
-        plan: finalPlan,
-        source: targetSource,
-        detail: prepared.data.detail ?? null,
-      };
-      store.upcoming = upcoming;
-      store.phase = "armed";
-      return;
-    } catch (error) {
-      console.warn("[autoDj] schedule transition attempt failed", error);
+      const plan = kind === basePlan.kind ? basePlan : planTransition({ ...input, forceKind: kind });
+      try {
+        const prepared = await window.api.autoDj.prepareNext({
+          source,
+          track: toRaw(item.track),
+          trackId: item.track.id,
+          startMs: plan.incomingStartMs,
+          gain: plan.loudnessGainIncoming,
+          tempo: plan.incomingTempoRatio,
+        });
+        if (token !== scheduleToken) return;
+        if (!prepared.success || !prepared.data) break;
+        const finalPlan: AutoDjTransitionPlan = {
+          ...plan,
+          outgoingDeck,
+          incomingDeck: prepared.data.deck,
+        };
+        const result = await window.api.autoDj.scheduleTransition({
+          ...finalPlan,
+          outgoingTrackId: currentTrack.id,
+          incomingTrackId: item.track.id,
+        });
+        if (token !== scheduleToken) return;
+        if (!result.success) continue;
+        const upcoming: AutoDjUpcomingState = {
+          compatibility: currentAnalysis && (analysis || summary) ? item.breakdown : null,
+          track: item.track,
+          queueIndex: item.queueIndex,
+          analysis,
+          plan: finalPlan,
+          source,
+        };
+        if (store.lockedId && store.lockedId !== item.track.id) {
+          store.lockedId = "";
+          store.error = "LOCKED_TRACK_UNAVAILABLE";
+        }
+        store.upcoming = upcoming;
+        store.phase = "armed";
+        return;
+      } catch (error) {
+        console.warn("[autoDj] schedule transition attempt failed", error);
+        break;
+      }
     }
   }
+  store.error = "NO_PLAYABLE_CANDIDATE";
   store.upcoming = null;
   store.phase = "idle";
 };
@@ -628,9 +620,8 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
     case "transitionStarted": {
       store.phase = "mixing";
       store.transitionProgress = event.progress ?? 0;
-      const status = useStatusStore();
-      const outgoing = status.currentTrack;
-      if (outgoing) recordPlayed(outgoing);
+      ++scheduleToken;
+      abortActiveSchedule();
       break;
     }
     case "transitionCompleted": {
@@ -640,9 +631,17 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       if (track) {
         const outgoing = status.currentTrack;
         if (outgoing && outgoing.id !== track.id) {
+          recordPlayed(outgoing);
           pushAutoDjTransitionHistory(outgoing.id, track.id);
         }
-        const source = upcoming?.source ?? status.currentSource ?? "";
+        store.lockedId = "";
+        recordSessionTrack(track);
+        if (queue.findTrackIndex(track.id) < 0) {
+          store.clearRuntime();
+          void handleEnded();
+          return;
+        }
+        const source = event.source ?? upcoming?.source ?? status.currentSource ?? "";
         const analysis = upcoming?.analysis ?? null;
         const index = upcoming?.queueIndex ?? status.playIndex;
         adoptTrack(
@@ -651,7 +650,7 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
           source,
           analysis,
           event.positionMs ?? 0,
-          event.detail ?? upcoming?.detail ?? null,
+          event.detail ?? null,
         );
       }
       store.clearRuntime();
@@ -678,26 +677,25 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       break;
     }
     case "disabled": {
+      // 本窗口主动关闭时由 IPC 返回值同步，避免重复加载封面与歌词。
+      if (!store.enabled && !store.engineActive) break;
       const status = useStatusStore();
-      const media = useMediaStore();
+      abortActiveSchedule();
+      ++scheduleToken;
+      store.lockedId = "";
       store.enabled = false;
       store.engineActive = false;
       store.clearRuntime();
       clearAutoDjTransitionHistory();
       stopBackgroundWarmup();
-      if (event.track) {
-        const index = queue.findTrackIndex(event.track.id);
-        if (index >= 0) status.playIndex = index;
-        const detail = event.detail ?? null;
-        media.setTrack(toRaw(event.track), detail ?? undefined);
-        media.setPlaybackContext(queue.getQueueItem(status.playIndex)?.context);
-        lyricLoader.beginLoad();
-        void lyricLoader.loadForTrack(detail);
-        void coverLoader.loadCoverForTrack(event.track);
-        if (event.source) status.currentSource = event.source;
-        if (typeof event.positionMs === "number") {
-          status.position = event.positionMs;
-          playback.setCurrentTime(event.positionMs, { force: true });
+      if (event.track && event.source) {
+        if (event.track.id !== status.currentTrack?.id) {
+          recordSessionTrack(event.track);
+          adoptTrack(event.track, status.playIndex, event.source, null, event.positionMs, event.detail);
+        } else {
+          status.currentSource = event.source;
+          status.position = event.positionMs ?? status.position;
+          playback.setCurrentTime(status.position, { force: true });
         }
       }
       break;
@@ -708,7 +706,7 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
 const disableRuntime = async (): Promise<void> => {
   const store = useAutoDjStore();
   const status = useStatusStore();
-  const media = useMediaStore();
+  store.lockedId = "";
   const wasEngineActive = store.engineActive;
   store.enabled = false;
   store.engineActive = false;
@@ -726,26 +724,26 @@ const disableRuntime = async (): Promise<void> => {
     const result = await window.api.autoDj.disable();
     if (result.success && result.data?.handoff) {
       const handoff = result.data.handoff;
-      if (handoff.track) {
-        const index = queue.findTrackIndex(handoff.track.id);
-        if (index >= 0) status.playIndex = index;
-        const detail = handoff.detail ?? null;
-        media.setTrack(toRaw(handoff.track), detail ?? undefined);
-        media.setPlaybackContext(queue.getQueueItem(status.playIndex)?.context);
-        lyricLoader.beginLoad();
-        void lyricLoader.loadForTrack(detail);
-        void coverLoader.loadCoverForTrack(handoff.track);
-        status.currentSource = handoff.source;
-        status.position = handoff.positionMs;
-        playback.setCurrentTime(handoff.positionMs, { force: true });
-        if (handoff.isPlaying) {
-          status.state = "playing";
-          playback.setPlaying(true);
-        } else {
-          status.state = "paused";
-          playback.setPlaying(false);
-        }
+      if (handoff.track && handoff.track.id !== status.currentTrack?.id) {
+        recordSessionTrack(handoff.track);
+        adoptTrack(
+          handoff.track,
+          status.playIndex,
+          handoff.source,
+          null,
+          handoff.positionMs,
+          handoff.detail,
+        );
       }
+      status.currentSource = handoff.source;
+      status.position = handoff.positionMs;
+      status.duration = handoff.durationMs;
+      status.state = handoff.isPlaying ? "playing" : "paused";
+      playback.setDuration(handoff.durationMs);
+      playback.setCurrentTime(handoff.positionMs, { force: true });
+      playback.setPlaying(handoff.isPlaying);
+    } else if (!result.success) {
+      store.error = result.error ?? "DISABLE_FAILED";
     }
   } else {
     await window.api.autoDj.setArmed(false);
@@ -770,6 +768,8 @@ export const setEnabled = async (enabled: boolean): Promise<void> => {
   }
   const status = useStatusStore();
   const media = useMediaStore();
+  store.session = [];
+  store.lockedId = "";
   store.enabled = true;
   store.error = null;
   await window.api.autoDj.setArmed(true);
@@ -803,6 +803,47 @@ export const setEnabled = async (enabled: boolean): Promise<void> => {
   scheduleDebounced();
 };
 
+/**
+ * 锁定队列中的下一首，空值恢复自动选择。
+ * @param id - 曲目 ID
+ */
+export const lockNextTrack = (id: string): void => {
+  const store = useAutoDjStore();
+  if (!store.enabled || store.phase === "mixing") return;
+  store.lockedId = id;
+  store.error = null;
+  if (id && store.upcoming?.track.id === id) return;
+  scheduleDebounced();
+};
+
+/** 复用已预载的音轨，避免即时混音时重新请求流媒体。 */
+export const mixNow = async (): Promise<void> => {
+  const store = useAutoDjStore();
+  const upcoming = store.upcoming;
+  const plan = upcoming?.plan;
+  if (!upcoming || !plan || store.phase !== "armed" || !useStatusStore().isPlaying) return;
+  const result = await window.api.autoDj.getStatus();
+  if (store.upcoming !== upcoming || !result.success || !result.data) return;
+  const { phase, activeTrackId, positionMs, durationMs } = result.data;
+  if (phase !== "playing" || !activeTrackId) return;
+  const remaining = durationMs > 0 ? Math.max(1, durationMs - positionMs) : 4000;
+  const immediate: AutoDjTransitionPlan = {
+    ...plan,
+    kind: plan.kind === "gapless" ? "crossfade" : plan.kind,
+    transitionDurationMs: Math.min(remaining, plan.transitionDurationMs || 1500),
+    mixStartMs: positionMs,
+    phraseAligned: false,
+  };
+  const scheduled = await window.api.autoDj.scheduleTransition({
+    ...immediate,
+    outgoingTrackId: activeTrackId,
+    incomingTrackId: upcoming.track.id,
+  });
+  if (store.upcoming !== upcoming) return;
+  if (scheduled.success) store.upcoming = { ...upcoming, plan: immediate };
+  else store.error = scheduled.error ?? "MIX_FAILED";
+};
+
 export const toggleAutoDj = async (): Promise<void> => {
   await setEnabled(!useAutoDjStore().enabled);
 };
@@ -817,6 +858,7 @@ export const initAutoDjController = async (): Promise<void> => {
 
   const stopSettingsWatch = watch(
     [
+      () => store.energyDirection,
       () => store.mode,
       () => store.transitionBars,
       () => store.beatMatching,
@@ -833,8 +875,6 @@ export const initAutoDjController = async (): Promise<void> => {
     [
       () => media.track?.id,
       () => status.currentSource,
-      () => status.playIndex,
-      () => queue.queueEntries.value,
     ],
     () => {
       if (!store.enabled) return;
@@ -853,7 +893,12 @@ export const initAutoDjController = async (): Promise<void> => {
     },
     { flush: "post" },
   );
-  stopWatchers = [stopSettingsWatch, stopTrackWatch];
+  const stopQueueWatch = watch(queue.queueEntries, () => {
+    warmCursor = 0;
+    if (!store.enabled || !store.engineActive || store.phase === "mixing") return;
+    scheduleDebounced();
+  });
+  stopWatchers = [stopSettingsWatch, stopTrackWatch, stopQueueWatch];
 
   if (store.enabled) {
     await window.api.autoDj.setArmed(true);
@@ -866,6 +911,8 @@ export const initAutoDjController = async (): Promise<void> => {
 
 export const disposeAutoDjController = (): void => {
   initialized = false;
+  ++scheduleToken;
+  scheduleQueued = false;
   stopEventSubscription?.();
   stopEventSubscription = null;
   for (const stop of stopWatchers) stop();

@@ -465,7 +465,7 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     };
   }
 
-  const bars = resolveTransitionBars(
+  let bars = resolveTransitionBars(
     settings.transitionBars,
     profile,
     referenceBpm,
@@ -476,6 +476,9 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
   let transitionDurationMs = bars * barMs;
   if (outgoingDurationMs > 0) {
     transitionDurationMs = Math.min(transitionDurationMs, outgoingDurationMs * 0.5);
+  }
+  if (incomingDurationMs > 0) {
+    transitionDurationMs = Math.min(transitionDurationMs, (incomingDurationMs * 0.5) / tempoRatio);
   }
   transitionDurationMs = Math.max(0, transitionDurationMs);
 
@@ -516,7 +519,7 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     phraseBars,
   );
 
-  const overlap = vocalOverlapScore(
+  let overlap = vocalOverlapScore(
     currentAnalysis,
     mixStartMs,
     nextAnalysis,
@@ -524,6 +527,27 @@ export const planTransition = (input: PlanTransitionInput): AutoDjTransitionPlan
     transitionDurationMs,
     tempoRatio,
   );
+  // 自动模式下优先缩短重叠的人声段，保留用户指定的小节数。
+  if (settings.transitionBars === "auto" && overlap > 0.12) {
+    while (bars > 2) {
+      const shorterBars = bars === 16 ? 8 : bars === 8 ? 4 : 2;
+      const shorterMs = shorterBars * barMs;
+      if (shorterMs >= transitionDurationMs) break;
+      const shorterOverlap = vocalOverlapScore(
+        currentAnalysis,
+        mixStartMs,
+        nextAnalysis,
+        incomingStartMs,
+        shorterMs,
+        tempoRatio,
+      );
+      if (shorterOverlap > overlap + 1e-9) break;
+      bars = shorterBars;
+      transitionDurationMs = shorterMs;
+      overlap = shorterOverlap;
+      if (overlap <= 0.12) break;
+    }
+  }
   const vocalDucking = overlap > 0.12;
   const fadeCurveExponent = fadeExponentFor(currentAnalysis, nextAnalysis);
   const restoreTempoMs =

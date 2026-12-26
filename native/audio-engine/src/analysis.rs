@@ -5,7 +5,7 @@
 use std::f32::consts::PI;
 
 use anyhow::{Context, Result};
-use ffmpeg_audio::{AudioError, HttpCancelHandle, ResampleOptions};
+use ffmpeg_audio::{AudioError, HttpCancelHandle, ResampleOptions, SeekMode};
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
@@ -20,7 +20,6 @@ const MIN_BPM: f32 = 60.0;
 const MAX_BPM: f32 = 200.0;
 const BEATS_PER_BAR: u32 = 4;
 const SECTION_MIN_MS: usize = 8_000;
-const MIN_ANALYSIS_SAMPLES: usize = 2048;
 
 #[derive(Clone, Debug)]
 pub struct AnalysisCamelot {
@@ -1038,10 +1037,19 @@ pub fn analyze_samples(samples: &[f32], sample_rate: u32) -> AnalysisResult {
 }
 
 /// 分析任意受支持音源；异步调用方应放在阻塞线程中执行
-pub fn analyze_source(source: &str) -> Result<AnalysisResult> {
+pub fn analyze_source(source: &str, cue: Option<(f64, f64)>) -> Result<AnalysisResult> {
     let cancel = HttpCancelHandle::new();
     let (mut reader, _cancel) =
         decoder::open_source(source, cancel).with_context(|| "Failed to open audio source")?;
+    let limit = if let Some((start, end)) = cue {
+        if start > 0.0 {
+            let target = std::time::Duration::try_from_secs_f64(start / 1000.0)?;
+            reader.seek(target, SeekMode::Accurate).context("Failed to seek CUE segment")?;
+        }
+        ((end - start) * ANALYSIS_SAMPLE_RATE as f64 / 1000.0).round() as usize
+    } else {
+        usize::MAX
+    };
     let options = ResampleOptions::new()
         .sample_rate(ANALYSIS_SAMPLE_RATE as i32)
         .channels(1)
@@ -1050,32 +1058,30 @@ pub fn analyze_source(source: &str) -> Result<AnalysisResult> {
         .build_resampler(options)
         .with_context(|| "Failed to create analysis resampler")?;
     let mut extractor = AnalysisExtractor::new(ANALYSIS_SAMPLE_RATE);
-    let mut fed = 0_usize;
-    loop {
-        match reader.receive_frame() {
-            Ok(Some(frame)) => {
-                resampler
-                    .process::<f32>(Some(&frame))
-                    .with_context(|| "Analysis resampler failed")?;
-                let output = resampler.output_as::<f32>();
-                fed += output.len();
-                extractor.push_samples(output);
-            }
-            Ok(None) | Err(AudioError::Eof) => {
-                let _ = resampler.process::<f32>(None);
-                let output = resampler.output_as::<f32>();
-                fed += output.len();
-                extractor.push_samples(output);
-                break;
-            }
+    let mut remaining = limit;
+    while remaining > 0 {
+        let frame = match reader.receive_frame() {
+            Ok(frame) => frame,
+            Err(AudioError::Eof) => None,
             Err(error) => {
                 return Err(anyhow::Error::new(error)
                     .context("Failed to decode audio for analysis"));
             }
+        };
+        if let Some(frame) = &frame {
+            resampler
+                .process::<f32>(Some(frame))
+                .with_context(|| "Analysis resampler failed")?;
+        } else {
+            let _ = resampler.process::<f32>(None);
         }
-    }
-    if fed < MIN_ANALYSIS_SAMPLES {
-        return Ok(extractor.finish());
+        let output = resampler.output_as::<f32>();
+        let count = output.len().min(remaining);
+        extractor.push_samples(&output[..count]);
+        remaining -= count;
+        if frame.is_none() {
+            break;
+        }
     }
     Ok(extractor.finish())
 }

@@ -213,6 +213,26 @@ describe("planTransition", () => {
     expect(plan.loudnessGainOutgoing).toBe(1);
   });
 
+  it("shortens automatic fades when both vocals are sustained", () => {
+    const vocal = {
+      confidence: 0.8,
+      segments: [{ startMs: 0, endMs: 180_000, activity: 0.95 }],
+    };
+    const plan = planTransition({
+      currentAnalysis: makeAnalysis({ vocal }),
+      nextAnalysis: makeAnalysis({ vocal }),
+      currentDurationMs: 180_000,
+      nextDurationMs: 180_000,
+      settings: { transitionBars: "auto", beatMatching: true, harmonicMixing: true },
+      profile: getModeProfile("smart"),
+      outgoingDeck: "a",
+      incomingDeck: "b",
+    });
+    expect(plan.transitionBars).toBe(2);
+    expect(plan.transitionDurationMs).toBe(4000);
+    expect(plan.vocalDucking).toBe(true);
+  });
+
   it("notices vocal overlap and applies ducking", () => {
     const vocal = {
       confidence: 0.5,
@@ -229,6 +249,7 @@ describe("planTransition", () => {
       incomingDeck: "b",
     });
     expect(plan.vocalDucking).toBe(true);
+    expect(plan.transitionBars).toBe(4);
   });
 
   it("normalizes loudness and clamps extreme gain", () => {

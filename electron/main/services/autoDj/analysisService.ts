@@ -18,6 +18,8 @@ const MAX_CONCURRENT_ANALYSES = 2;
 const MAX_PENDING_ANALYSES = 24;
 
 interface AnalysisJob {
+  cueStartMs?: number;
+  cueEndMs?: number;
   source: string;
   fingerprint: string;
   trackId: string;
@@ -104,7 +106,12 @@ const runJob = (job: AnalysisJob): void => {
   const generation = getAutoDjAnalysisCacheGeneration();
   let native: Promise<JsTrackAnalysis>;
   try {
-    native = getEngine().analyzeAudio(job.source, job.fingerprint);
+    native = getEngine().analyzeAudio(
+      job.source,
+      job.fingerprint,
+      job.cueStartMs,
+      job.cueEndMs,
+    );
   } catch (error) {
     playerLog.warn(`Auto DJ analysis unavailable for ${job.trackId}:`, error);
     running--;
@@ -145,12 +152,16 @@ const drainQueue = (): void => {
  * @param source - 可直接解码的音源地址/路径
  * @param fingerprint - 音轨指纹（缓存键）
  * @param trackId - 音轨 ID
+ * @param cueStartMs - 分轨起点（毫秒）
+ * @param cueEndMs - 分轨终点（毫秒）
  * @returns 分析结果，失败时返回 null 由调用方降级
  */
 export const analyzeForAutoDj = (
   source: string,
   fingerprint: string,
   trackId: string,
+  cueStartMs?: number,
+  cueEndMs?: number,
 ): Promise<TrackAnalysis | null> => {
   if (!source || !fingerprint) return Promise.resolve(null);
   const cached = getCachedAnalysis(fingerprint);
@@ -163,7 +174,7 @@ export const analyzeForAutoDj = (
   }
   let job!: AnalysisJob;
   const promise = new Promise<TrackAnalysis | null>((resolve) => {
-    job = { source, fingerprint, trackId, resolve };
+    job = { source, fingerprint, trackId, cueStartMs, cueEndMs, resolve };
   });
   pendingByFingerprint.set(fingerprint, promise);
   queue.push(job);
