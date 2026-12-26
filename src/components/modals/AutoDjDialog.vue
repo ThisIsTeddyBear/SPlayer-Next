@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AutoDjMode, TransitionDurationSetting } from "@shared/types/autoDj";
+import type { SSelectOption } from "@/components/ui/SSelect.vue";
 import { AUTO_DJ_MODE_LIST } from "@shared/utils/autoDjModes";
 import { useAutoDjStore } from "@/stores/autoDj";
 import { queue } from "@/stores/queue";
@@ -18,7 +19,7 @@ const query = ref("");
 const directions = ["auto", "rise", "fall"] as const;
 const choices = computed(() => {
   const filter = query.value.trim().toLowerCase();
-  const result = [];
+  const result: SSelectOption[] = [];
   const seen = new Set([status.currentTrack?.id]);
   for (const track of queue.value) {
     if (seen.has(track.id)) continue;
