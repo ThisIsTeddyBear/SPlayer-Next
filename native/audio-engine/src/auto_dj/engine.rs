@@ -873,6 +873,7 @@ impl DeckRecord {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.cover_raw = None;
         self.loaded = false;
     }
 }
