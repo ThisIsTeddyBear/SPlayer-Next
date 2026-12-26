@@ -1,4 +1,4 @@
-import type { SongSectionType, TrackAnalysis } from "@shared/types/autoDj";
+import type { SongSectionType, TrackAnalysis, TrackAnalysisSummary } from "@shared/types/autoDj";
 import {
   AUTO_DJ_ANALYSIS_SCHEMA_VERSION,
   AUTO_DJ_ANALYZER_VERSION,
@@ -8,6 +8,7 @@ import { getEngine } from "@main/services/engine";
 import { playerLog } from "@main/utils/logger";
 import {
   clearAutoDjAnalysisCache,
+  getAnalysisSummaries,
   getAutoDjAnalysisCacheGeneration,
   getCachedAnalysis,
   setCachedAnalysis,
@@ -172,6 +173,21 @@ export const analyzeForAutoDj = (
 
 export const getCachedAutoDjAnalysis = (fingerprint: string): TrackAnalysis | null => {
   return getCachedAnalysis(fingerprint) ?? null;
+};
+
+export const getCachedAutoDjSummaries = (
+  fingerprints: readonly string[],
+): Record<string, TrackAnalysisSummary> => {
+  return getAnalysisSummaries(fingerprints);
+};
+
+/** 丢弃尚未开始的分析任务，避免快速切歌时旧候选占满队列 */
+export const cancelPendingAutoDjAnalyses = (): void => {
+  const pending = queue.splice(0, queue.length);
+  for (const job of pending) {
+    pendingByFingerprint.delete(job.fingerprint);
+    job.resolve(null);
+  }
 };
 
 export const clearAutoDjAnalysis = (): void => {

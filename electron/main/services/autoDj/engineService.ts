@@ -85,6 +85,26 @@ const fail = (error: unknown) => {
 const slotOf = (deck: DjDeckId): 0 | 1 => (deck === "a" ? 0 : 1);
 const deckOf = (slot: number): DjDeckId => (slot === 0 ? "a" : "b");
 
+const slotLoadSeq: [number, number] = [0, 0];
+
+const bumpSlotLoad = (slot: 0 | 1): number => {
+  slotLoadSeq[slot] += 1;
+  return slotLoadSeq[slot];
+};
+
+const invalidateSlots = (): void => {
+  bumpSlotLoad(0);
+  bumpSlotLoad(1);
+};
+
+/** 取消并卸载指定 deck，同时让该 deck 先前挂起的异步加载失效 */
+const clearSlot = (deck: DjDeckId): void => {
+  const slot = slotOf(deck);
+  bumpSlotLoad(slot);
+  nativeEngine?.unloadDeck(deck);
+  deckMeta[slot] = null;
+};
+
 const findMetaByTrackId = (trackId?: string): DeckMeta | null => {
   if (!trackId) return null;
   return (
@@ -283,6 +303,8 @@ export const enable = async (
 > => {
   armed = true;
   try {
+    invalidateSlots();
+    const enableSeq = bumpSlotLoad(0);
     const existing = getPlayer();
     try {
       existing.stop();
@@ -309,6 +331,9 @@ export const enable = async (
       activate: true,
       coverCacheDir: getCoverCacheDir(),
     });
+    if (slotLoadSeq[0] !== enableSeq) {
+      return fail("LOAD_SUPERSEDED");
+    }
     deckMeta[slot] = {
       ...meta,
       durationMs: Math.round(metadata.duration * 1000) || meta.durationMs,
@@ -328,6 +353,7 @@ export const enable = async (
     return { success: true, data: status };
   } catch (error) {
     armed = false;
+    invalidateSlots();
     if (nativeEngine) {
       try {
         nativeEngine.stop();
@@ -355,7 +381,10 @@ export const disable = async (): Promise<
   | { success: false; error: string }
 > => {
   armed = false;
+  invalidateSlots();
   if (!nativeEngine) {
+    deckMeta[0] = null;
+    deckMeta[1] = null;
     return { success: true, data: { handoff: null } };
   }
   const engine = nativeEngine;
@@ -428,6 +457,8 @@ export const loadDeck = async (
 ): Promise<{ success: true } | { success: false; error: string }> => {
   try {
     const engine = ensureNativeEngine();
+    const slot = slotOf(payload.deck);
+    const seq = bumpSlotLoad(slot);
     const metadata = await engine.loadDeck(payload.deck, payload.source, {
       startMs: payload.startMs ?? 0,
       gain: payload.gain ?? 1,
@@ -436,7 +467,9 @@ export const loadDeck = async (
       activate: payload.activate ?? false,
       coverCacheDir: getCoverCacheDir(),
     });
-    const slot = slotOf(payload.deck);
+    if (slotLoadSeq[slot] !== seq) {
+      return fail("LOAD_SUPERSEDED");
+    }
     const durationMs = Math.round(metadata.duration * 1000) || payload.track?.duration || 0;
     deckMeta[slot] = {
       track: payload.track,
@@ -459,11 +492,13 @@ export const prepareNext = async (
   { success: true; data: AutoDjPrepareNextResult } | { success: false; error: string }
 > => {
   let nextDeck: DjDeckId | null = null;
+  let nextSeq = 0;
   try {
     const engine = ensureNativeEngine();
     const status = engine.getStatus();
     nextDeck = status.activeDeck === "a" ? "b" : "a";
     const slot = slotOf(nextDeck);
+    nextSeq = bumpSlotLoad(slot);
     const metadata = await engine.loadDeck(nextDeck, payload.source, {
       startMs: payload.startMs,
       gain: payload.gain,
@@ -472,6 +507,9 @@ export const prepareNext = async (
       activate: false,
       coverCacheDir: getCoverCacheDir(),
     });
+    if (slotLoadSeq[slot] !== nextSeq) {
+      return fail("LOAD_SUPERSEDED");
+    }
     const detail = toTrackDetail(metadata);
     deckMeta[slot] = {
       track: payload.track,
@@ -484,12 +522,8 @@ export const prepareNext = async (
     };
     return { success: true, data: { deck: nextDeck, detail } };
   } catch (error) {
-    if (nextDeck && nativeEngine) {
-      const active = nativeEngine.getStatus().activeDeck;
-      if (active !== nextDeck) {
-        nativeEngine.unloadDeck(nextDeck);
-        deckMeta[slotOf(nextDeck)] = null;
-      }
+    if (nextDeck && nativeEngine && slotLoadSeq[slotOf(nextDeck)] === nextSeq) {
+      clearSlot(nextDeck);
     }
     return fail(error);
   }
@@ -583,6 +617,7 @@ export const pause = (): { success: true } | { success: false; error: string } =
 export const stop = (): { success: true } | { success: false; error: string } => {
   try {
     clearPlaybackTimeline();
+    invalidateSlots();
     nativeEngine?.stop();
     deckMeta[0] = null;
     deckMeta[1] = null;
@@ -713,11 +748,12 @@ export const loadCurrentTrack = async (
   try {
     const engine = ensureNativeEngine();
     const currentStatus = nativeEngine ? engine.getStatus() : null;
-    const targetSlot = currentStatus?.activeDeck === "b" ? "b" : "a";
-    const otherDeck: DjDeckId = targetSlot === "a" ? "b" : "a";
+    const oldDeck: DjDeckId = currentStatus?.activeDeck === "b" ? "b" : "a";
+    const targetDeck: DjDeckId = oldDeck === "a" ? "b" : "a";
+    const targetSlot = slotOf(targetDeck);
     engine.cancelTransition();
-    engine.unloadDeck(otherDeck);
-    deckMeta[slotOf(otherDeck)] = null;
+    clearSlot(targetDeck);
+    const targetSeq = bumpSlotLoad(targetSlot);
     if (!autoPlay) engine.pause();
     const loadingEvent = {
       type: "status",
@@ -733,7 +769,7 @@ export const loadCurrentTrack = async (
     };
     sendToMain("player:event", loadingEvent);
     wsBroadcast(loadingEvent);
-    const metadata = await engine.loadDeck(targetSlot, source, {
+    const metadata = await engine.loadDeck(targetDeck, source, {
       startMs: 0,
       gain: 1,
       tempo: 1,
@@ -741,8 +777,10 @@ export const loadCurrentTrack = async (
       activate: true,
       coverCacheDir: getCoverCacheDir(),
     });
-    if (!isCurrentPlaybackLoad(seq)) return { success: false, error: "LOAD_SUPERSEDED" };
-    activeSlot = slotOf(targetSlot);
+    if (!isCurrentPlaybackLoad(seq) || slotLoadSeq[targetSlot] !== targetSeq) {
+      return { success: false, error: "LOAD_SUPERSEDED" };
+    }
+    activeSlot = targetSlot;
     const durationMs = Math.round(metadata.duration * 1000);
     const detail = toTrackDetail(metadata);
     const deck: DeckMeta = {
@@ -754,12 +792,13 @@ export const loadCurrentTrack = async (
       tempo: 1,
       detail,
     };
-    deckMeta[slotOf(targetSlot)] = deck;
+    deckMeta[targetSlot] = deck;
     if (autoPlay) {
       await engine.play();
     } else {
       engine.pause();
     }
+    clearSlot(oldDeck);
     const displayTitle = authoritative?.title ?? metadata.title ?? source.split(/[/\\]/).pop() ?? source;
     const displayArtists: Artist[] =
       authoritative?.artists?.length
@@ -797,6 +836,7 @@ export const loadCurrentTrack = async (
 };
 
 export const shutdownAutoDj = (): void => {
+  invalidateSlots();
   if (nativeEngine) {
     try {
       nativeEngine.stop();

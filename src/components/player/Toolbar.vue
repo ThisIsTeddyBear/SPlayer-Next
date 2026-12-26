@@ -161,7 +161,7 @@ const onMoreMenuSelect = (key: string): void => {
         @click="autoDjOpen = true"
       >
         <template #icon>
-          <IconLucideDisc3 :class="autoDj.phase === 'mixing' ? 'animate-spin' : ''" />
+          <IconLucideDisc3 />
         </template>
       </SButton>
       <!-- 私人 FM 模式调整 -->

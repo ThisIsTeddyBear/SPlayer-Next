@@ -7,8 +7,10 @@ import type {
 } from "@shared/types/autoDj";
 import {
   analyzeForAutoDj,
+  cancelPendingAutoDjAnalyses,
   clearAutoDjAnalysis,
   getCachedAutoDjAnalysis,
+  getCachedAutoDjSummaries,
 } from "@main/services/autoDj/analysisService";
 import * as autoDjEngine from "@main/services/autoDj/engineService";
 
@@ -25,6 +27,20 @@ export const registerAutoDjIpc = (): void => {
 
   ipcMain.handle("autoDj:getCachedAnalysis", (_event, fingerprint: string) => {
     return { success: true, data: getCachedAutoDjAnalysis(fingerprint) };
+  });
+
+  ipcMain.handle("autoDj:getSummaries", (_event, fingerprints: string[]) => {
+    return {
+      success: true,
+      data: getCachedAutoDjSummaries(
+        Array.isArray(fingerprints) ? fingerprints.filter((item) => typeof item === "string") : [],
+      ),
+    };
+  });
+
+  ipcMain.handle("autoDj:cancelPendingAnalyses", () => {
+    cancelPendingAutoDjAnalyses();
+    return { success: true };
   });
 
   ipcMain.handle("autoDj:clearAnalysisCache", () => {

@@ -1,10 +1,12 @@
 import type { Track } from "@shared/types/player";
-import type { TrackAnalysis } from "@shared/types/autoDj";
+import type { TrackAnalysis, TrackAnalysisSummary } from "@shared/types/autoDj";
 import { AUTO_DJ_ANALYSIS_SCHEMA_VERSION } from "@shared/types/autoDj";
 import { useAutoDjStore } from "@/stores/autoDj";
 
 const MAX_MEMORY_CACHE_ENTRIES = 200;
+const MAX_SUMMARY_CACHE_ENTRIES = 5_000;
 const analysisMemoryCache = new Map<string, TrackAnalysis>();
+const summaryMemoryCache = new Map<string, TrackAnalysisSummary>();
 
 /** 稳定 FNV-1a 哈希，用于分析缓存键 */
 export const hashString = (value: string): string => {
@@ -39,6 +41,29 @@ export const buildAnalysisFingerprint = (track: Track): string => {
   return `dj_${hashString(parts.join("\u0000"))}`;
 };
 
+/** 从完整分析中提取轻量摘要 */
+export const summaryFromAnalysis = (analysis: TrackAnalysis): TrackAnalysisSummary => {
+  const bpm = analysis.beatGrid?.bpm ?? analysis.bpm;
+  return {
+    fingerprint: analysis.fingerprint,
+    bpm: Number.isFinite(bpm) ? bpm : 0,
+    bpmConfidence: analysis.bpmConfidence,
+    camelot: analysis.key?.camelot ?? null,
+    energy: analysis.energy,
+    durationMs: analysis.durationMs,
+  };
+};
+
+const rememberSummary = (fingerprint: string, summary: TrackAnalysisSummary): void => {
+  summaryMemoryCache.delete(fingerprint);
+  summaryMemoryCache.set(fingerprint, summary);
+  while (summaryMemoryCache.size > MAX_SUMMARY_CACHE_ENTRIES) {
+    const oldest = summaryMemoryCache.keys().next().value;
+    if (!oldest) break;
+    summaryMemoryCache.delete(oldest);
+  }
+};
+
 const rememberAnalysis = (fingerprint: string, analysis: TrackAnalysis): void => {
   analysisMemoryCache.delete(fingerprint);
   analysisMemoryCache.set(fingerprint, analysis);
@@ -46,6 +71,39 @@ const rememberAnalysis = (fingerprint: string, analysis: TrackAnalysis): void =>
     const oldest = analysisMemoryCache.keys().next().value;
     if (!oldest) break;
     analysisMemoryCache.delete(oldest);
+  }
+  rememberSummary(fingerprint, summaryFromAnalysis(analysis));
+};
+
+/** 读取内存中的轻量分析摘要 */
+export const getRememberedSummary = (track: Track): TrackAnalysisSummary | null => {
+  return summaryMemoryCache.get(buildAnalysisFingerprint(track)) ?? null;
+};
+
+/**
+ * 批量从主进程加载队列音轨的分析摘要到内存
+ * @param tracks - 队列音轨
+ */
+export const fetchSummariesForTracks = async (tracks: readonly Track[]): Promise<void> => {
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const track of tracks) {
+    const fingerprint = buildAnalysisFingerprint(track);
+    if (summaryMemoryCache.has(fingerprint) || seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    missing.push(fingerprint);
+  }
+  if (missing.length === 0) return;
+  try {
+    const result = await window.api.autoDj.getSummaries(missing);
+    if (!result.success || !result.data) return;
+    for (const [fingerprint, summary] of Object.entries(result.data)) {
+      if (summary && typeof summary.fingerprint === "string") {
+        rememberSummary(fingerprint, summary);
+      }
+    }
+  } catch (error) {
+    console.warn("[autoDj] loading analysis summaries failed", error);
   }
 };
 
@@ -97,6 +155,7 @@ export const analyzeTrackForAutoDj = async (
 
 export const clearAnalysisMemoryCache = (): void => {
   analysisMemoryCache.clear();
+  summaryMemoryCache.clear();
 };
 
 export const syncCurrentAnalysis = (analysis: TrackAnalysis | null): void => {

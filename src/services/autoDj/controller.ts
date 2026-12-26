@@ -5,8 +5,10 @@ import type {
   AutoDjRankingContext,
   AutoDjTransitionPlan,
   AutoDjUpcomingState,
+  AutoDjRankedCandidate,
   TransitionKind,
   TrackAnalysis,
+  TrackAnalysisSummary,
 } from "@shared/types/autoDj";
 import { useAutoDjStore } from "@/stores/autoDj";
 import { useStatusStore } from "@/stores/status";
@@ -24,13 +26,22 @@ import {
   analyzeTrackForAutoDj,
   buildAnalysisFingerprint,
   clearAnalysisMemoryCache,
+  fetchSummariesForTracks,
   getCachedTrackAnalysis,
+  getRememberedSummary,
   hashString,
+  summaryFromAnalysis,
 } from "./analysis";
 import { clearAutoDjTransitionHistory, pushAutoDjTransitionHistory } from "./history";
 
-const MAX_RANK_CANDIDATES = 10;
-const MAX_ANALYZE_CANDIDATES = 4;
+const MAX_SHORTLIST_ANALYSES = 6;
+const MAX_SELECTION_ATTEMPTS = 5;
+const MAX_ANALYSIS_WAIT_MS = 4_000;
+const MIN_ANALYSIS_WAIT_MS = 400;
+const CACHED_SHORTLIST_WAIT_MS = 1_200;
+const MIX_START_SAFETY_MS = 15_000;
+const WARMUP_DELAY_MS = 500;
+const MAX_WARMUP_ATTEMPTS = 5_000;
 const MAX_RECENT = 16;
 const MAX_PLAY_COUNTS = 500;
 const RESCHEDULE_DEBOUNCE_MS = 120;
@@ -48,6 +59,10 @@ let stopWatchers: (() => void)[] = [];
 let endedHandling = false;
 let scheduleRunning = false;
 let scheduleQueued = false;
+let scheduleAbort: AbortController | null = null;
+let warmToken = 0;
+let warmRunning = false;
+const warmAttempted = new Set<string>();
 
 const pushBounded = (list: string[], value: string): void => {
   if (!value) return;
@@ -75,7 +90,7 @@ const recordPlayed = (track: Track): void => {
   }
 };
 
-const collectQueueCandidates = (
+const collectQueuePool = (
   currentTrack: Track,
   currentIndex: number,
 ): Array<{ track: Track; queueIndex: number }> => {
@@ -90,33 +105,177 @@ const collectQueueCandidates = (
     if (!track || seen.has(track.id)) continue;
     seen.add(track.id);
     result.push({ track, queueIndex: index });
-    if (result.length >= MAX_RANK_CANDIDATES) break;
   }
   return result;
 };
 
+/** 从未分析候选池中按“就近 + 全队列等距抽样”挑选短期分析名单 */
+const pickAnalysisShortlist = (
+  candidates: readonly AutoDjCandidate[],
+  limit: number,
+): AutoDjCandidate[] => {
+  if (candidates.length <= limit) return [...candidates];
+  const picked: AutoDjCandidate[] = [];
+  const pickedIds = new Set<string>();
+  const add = (candidate: AutoDjCandidate | undefined): void => {
+    if (!candidate || pickedIds.has(candidate.track.id) || picked.length >= limit) return;
+    pickedIds.add(candidate.track.id);
+    picked.push(candidate);
+  };
+  const nearCount = Math.ceil(limit / 2);
+  for (let i = 0; i < Math.min(nearCount, candidates.length); i++) {
+    add(candidates[i]);
+  }
+  const strideCount = limit - picked.length;
+  if (strideCount > 0) {
+    for (let i = 0; i < strideCount; i++) {
+      const position = Math.floor(((i + 0.5) * candidates.length) / strideCount);
+      add(candidates[Math.min(position, candidates.length - 1)]);
+    }
+  }
+  return picked;
+};
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const waitForBudget = async (
+  promises: Promise<unknown>[],
+  budgetMs: number,
+  signal: AbortSignal,
+): Promise<void> => {
+  if (promises.length === 0 || signal.aborted) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(promises),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, budgetMs));
+        onAbort = resolve;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+};
+
+const abortActiveSchedule = (): void => {
+  scheduleAbort?.abort();
+  scheduleAbort = null;
+};
+
+const pickNextBackgroundTrack = (): Track | null => {
+  const entries = queue.queueEntries.value;
+  if (entries.length <= 1) return null;
+  const status = useStatusStore();
+  const currentId = status.currentTrack?.id;
+  const total = entries.length;
+  const start = Math.max(0, status.playIndex);
+  for (let offset = 1; offset < total; offset++) {
+    const index = (start + offset) % total;
+    const track = entries[index]?.track;
+    if (!track || track.id === currentId || track.source !== "local") continue;
+    if (getRememberedSummary(track)) continue;
+    const fingerprint = buildAnalysisFingerprint(track);
+    if (warmAttempted.has(fingerprint)) continue;
+    warmAttempted.add(fingerprint);
+    while (warmAttempted.size > MAX_WARMUP_ATTEMPTS) {
+      const oldest = warmAttempted.values().next().value;
+      if (oldest === undefined) break;
+      warmAttempted.delete(oldest);
+    }
+    return track;
+  }
+  return null;
+};
+
+const stopBackgroundWarmup = (): void => {
+  ++warmToken;
+  warmRunning = false;
+};
+
+/** 在当前曲目播放期间以低优先级持续预热本地队列分析缓存 */
+const ensureBackgroundWarmup = (): void => {
+  const store = useAutoDjStore();
+  if (warmRunning || !store.enabled || !store.engineActive) return;
+  warmRunning = true;
+  const token = ++warmToken;
+  const status = useStatusStore();
+  void (async () => {
+    try {
+      while (token === warmToken && store.enabled && store.engineActive) {
+        if (
+          !status.isPlaying ||
+          status.trackLoading ||
+          !status.currentSource ||
+          store.phase === "mixing" ||
+          store.phase === "preparing"
+        ) {
+          await delay(status.isPlaying ? 300 : 500);
+          continue;
+        }
+        const track = pickNextBackgroundTrack();
+        if (!track) break;
+        try {
+          const resolved = await resolveTrackSource(track, {
+            silent: true,
+            streamingPlaySessionId: crypto.randomUUID(),
+          });
+          if (token !== warmToken) break;
+          if (resolved?.source) await analyzeTrackForAutoDj(track, resolved.source);
+        } catch {
+          // 单个失败曲目跳过，继续预热队列其余部分
+        }
+        await delay(WARMUP_DELAY_MS);
+      }
+    } finally {
+      if (warmToken === token) warmRunning = false;
+    }
+  })();
+};
+
 const analyzeCandidate = async (
-  candidate: { track: Track; queueIndex: number },
+  candidate: AutoDjCandidate,
   sourceCache: Map<string, string>,
   token: number,
 ): Promise<AutoDjCandidate | null> => {
   if (token !== scheduleToken) return null;
   const cached = await getCachedTrackAnalysis(candidate.track);
+  if (token !== scheduleToken) return null;
   if (cached) {
-    return { ...candidate, analysis: cached };
+    return {
+      ...candidate,
+      analysis: cached,
+      summary: getRememberedSummary(candidate.track) ?? candidate.summary ?? null,
+    };
   }
   try {
     const resolved = await resolveTrackSource(candidate.track, {
       silent: true,
       streamingPlaySessionId: crypto.randomUUID(),
     });
-    if (!resolved?.source) return { ...candidate, analysis: null };
-    sourceCache.set(candidate.track.id, resolved.source);
     if (token !== scheduleToken) return null;
+    if (!resolved?.source) {
+      return { ...candidate, analysis: null, summary: getRememberedSummary(candidate.track) ?? null };
+    }
+    sourceCache.set(candidate.track.id, resolved.source);
     const analysis = await analyzeTrackForAutoDj(candidate.track, resolved.source);
-    return { ...candidate, analysis };
+    if (token !== scheduleToken) return null;
+    return {
+      ...candidate,
+      analysis,
+      summary:
+        getRememberedSummary(candidate.track) ??
+        candidate.summary ??
+        (analysis ? summaryFromAnalysis(analysis) : null),
+    };
   } catch {
-    return { ...candidate, analysis: null };
+    return { ...candidate, analysis: null, summary: getRememberedSummary(candidate.track) ?? null };
   }
 };
 
@@ -152,6 +311,9 @@ const adoptTrack = (
 const performSchedule = async (): Promise<void> => {
   const store = useAutoDjStore();
   const status = useStatusStore();
+  abortActiveSchedule();
+  const abort = new AbortController();
+  scheduleAbort = abort;
   const token = ++scheduleToken;
   store.error = null;
   if (!store.enabled || !store.engineActive) {
@@ -166,39 +328,63 @@ const performSchedule = async (): Promise<void> => {
   }
   if (store.phase === "mixing") return;
   void window.api.autoDj.cancelTransition();
+  try {
+    await window.api.autoDj.cancelPendingAnalyses();
+  } catch {
+    // 主进程分析队列不可用时继续走降级路径
+  }
+  if (token !== scheduleToken) return;
   store.upcoming = null;
   store.phase = "preparing";
-  const currentAnalysis = await analyzeTrackForAutoDj(currentTrack, currentSource);
+  const [currentAnalysis] = await Promise.all([
+    analyzeTrackForAutoDj(currentTrack, currentSource),
+    fetchSummariesForTracks(queue.queue.value),
+  ]);
   if (token !== scheduleToken) return;
   store.currentAnalysis = currentAnalysis;
 
-  const candidates = collectQueueCandidates(currentTrack, status.playIndex);
-  if (candidates.length === 0) {
+  const pool = collectQueuePool(currentTrack, status.playIndex);
+  if (pool.length === 0) {
     store.upcoming = null;
     store.phase = "idle";
     return;
   }
-
+  const poolCandidates: AutoDjCandidate[] = pool.map((item) => ({
+    ...item,
+    analysis: null,
+    summary: getRememberedSummary(item.track),
+  }));
+  const cachedCandidates = poolCandidates.filter((candidate) => candidate.summary !== null);
+  const uncachedCandidates = poolCandidates.filter((candidate) => candidate.summary === null);
+  const shortlist = pickAnalysisShortlist(uncachedCandidates, MAX_SHORTLIST_ANALYSES);
   const sourceCache = new Map<string, string>();
-  const analyzed: AutoDjCandidate[] = [];
-  for (let i = 0; i < candidates.length; i++) {
-    if (token !== scheduleToken) return;
-    const candidate = candidates[i];
-    if (i < MAX_ANALYZE_CANDIDATES) {
-      const result = await analyzeCandidate(candidate, sourceCache, token);
-      if (result) analyzed.push(result);
-    } else {
-      const cached = await getCachedTrackAnalysis(candidate.track);
-      analyzed.push({ ...candidate, analysis: cached });
-    }
+  const shortlistResults = new Map<string, AutoDjCandidate>();
+  const shortlistPromises = shortlist.map((candidate) =>
+    analyzeCandidate(candidate, sourceCache, token)
+      .then((result) => {
+        if (result && token === scheduleToken) {
+          shortlistResults.set(result.track.id, result);
+        }
+      })
+      .catch(() => {}),
+  );
+  if (shortlistPromises.length > 0) {
+    const durationMs = status.duration || currentTrack.duration || currentAnalysis?.durationMs || 0;
+    const remainingMs =
+      durationMs > 0 ? Math.max(0, durationMs - (status.position || 0)) : MAX_ANALYSIS_WAIT_MS;
+    const waitBudget = Math.max(
+      MIN_ANALYSIS_WAIT_MS,
+      Math.min(MAX_ANALYSIS_WAIT_MS, remainingMs - MIX_START_SAFETY_MS),
+    );
+    const budget =
+      cachedCandidates.length > 0 ? Math.min(waitBudget, CACHED_SHORTLIST_WAIT_MS) : waitBudget;
+    await waitForBudget(shortlistPromises, budget, abort.signal);
   }
   if (token !== scheduleToken) return;
-  if (analyzed.length === 0) {
-    store.upcoming = null;
-    store.phase = "idle";
-    return;
-  }
 
+  const evaluated: AutoDjCandidate[] = [...cachedCandidates, ...shortlistResults.values()];
+  const candidatesForRank = evaluated.length > 0 ? evaluated : poolCandidates;
+  const candidateById = new Map(candidatesForRank.map((candidate) => [candidate.track.id, candidate]));
   const seed =
     parseInt(
       hashString(
@@ -218,7 +404,7 @@ const performSchedule = async (): Promise<void> => {
     seed,
     playCounts: Object.fromEntries(playCounts),
   };
-  const ranked = rankCandidates(context, analyzed);
+  const ranked: AutoDjRankedCandidate[] = rankCandidates(context, candidatesForRank);
   if (ranked.length === 0) {
     store.upcoming = null;
     store.phase = "idle";
@@ -227,8 +413,17 @@ const performSchedule = async (): Promise<void> => {
 
   let selected: AutoDjCandidate | null = null;
   let selectedSource: string | null = null;
-  for (const item of ranked.slice(0, 3)) {
+  let attempts = 0;
+  for (const item of ranked) {
     if (token !== scheduleToken) return;
+    if (attempts >= MAX_SELECTION_ATTEMPTS) break;
+    attempts++;
+    const base = candidateById.get(item.track.id);
+    let analysis: TrackAnalysis | null = base?.analysis ?? null;
+    if (!analysis) {
+      analysis = await getCachedTrackAnalysis(item.track);
+      if (token !== scheduleToken) return;
+    }
     let source = sourceCache.get(item.track.id);
     if (!source) {
       try {
@@ -241,15 +436,17 @@ const performSchedule = async (): Promise<void> => {
         source = undefined;
       }
     }
-    if (source) {
-      selected = {
-        track: item.track,
-        queueIndex: item.queueIndex,
-        analysis: item.analysis,
-      };
-      selectedSource = source;
-      break;
-    }
+    if (!source) continue;
+    const summary: TrackAnalysisSummary | null =
+      base?.summary ?? getRememberedSummary(item.track) ?? (analysis ? summaryFromAnalysis(analysis) : null);
+    selected = {
+      track: item.track,
+      queueIndex: item.queueIndex,
+      analysis,
+      summary,
+    };
+    selectedSource = source;
+    break;
   }
   if (!selected || !selectedSource) {
     store.upcoming = null;
@@ -266,7 +463,7 @@ const performSchedule = async (): Promise<void> => {
   const currentDurationMs =
     status.duration || currentTrack.duration || currentAnalysis?.durationMs || 0;
   const nextDurationMs =
-    target.track.duration || target.analysis?.durationMs || 0;
+    target.track.duration || target.analysis?.durationMs || target.summary?.durationMs || 0;
 
   const basePlan = planTransition({
     currentAnalysis,
@@ -352,11 +549,17 @@ const scheduleForCurrentTrack = async (): Promise<void> => {
     if (scheduleQueued) {
       scheduleQueued = false;
       scheduleDebounced();
+    } else {
+      const store = useAutoDjStore();
+      if (store.enabled && store.engineActive && store.phase !== "mixing") {
+        ensureBackgroundWarmup();
+      }
     }
   }
 };
 
 const scheduleDebounced = (): void => {
+  abortActiveSchedule();
   ++scheduleToken;
   if (rescheduleTimer) clearTimeout(rescheduleTimer);
   rescheduleTimer = setTimeout(() => {
@@ -481,6 +684,7 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       store.engineActive = false;
       store.clearRuntime();
       clearAutoDjTransitionHistory();
+      stopBackgroundWarmup();
       if (event.track) {
         const index = queue.findTrackIndex(event.track.id);
         if (index >= 0) status.playIndex = index;
@@ -511,6 +715,8 @@ const disableRuntime = async (): Promise<void> => {
   store.phase = "idle";
   store.upcoming = null;
   clearAutoDjTransitionHistory();
+  stopBackgroundWarmup();
+  abortActiveSchedule();
   ++scheduleToken;
   if (rescheduleTimer) {
     clearTimeout(rescheduleTimer);
@@ -635,7 +841,15 @@ export const initAutoDjController = async (): Promise<void> => {
       if (status.currentSource && status.state !== "idle" && !store.engineActive) {
         store.engineActive = true;
       }
-      if (store.engineActive) scheduleDebounced();
+      if (store.engineActive) {
+        // 手动切歌会中止正在进行的过渡，避免状态停留在 mixing 导致后续不再排歌
+        if (store.phase === "mixing") {
+          store.phase = "idle";
+          store.upcoming = null;
+          store.transitionProgress = 0;
+        }
+        scheduleDebounced();
+      }
     },
     { flush: "post" },
   );
@@ -660,6 +874,9 @@ export const disposeAutoDjController = (): void => {
     clearTimeout(rescheduleTimer);
     rescheduleTimer = null;
   }
+  stopBackgroundWarmup();
+  abortActiveSchedule();
+  warmAttempted.clear();
   clearAnalysisMemoryCache();
   recentTrackIds.length = 0;
   recentArtists.length = 0;

@@ -504,6 +504,9 @@ const api = {
       ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId),
     getCachedAnalysis: (fingerprint: string) =>
       ipcRenderer.invoke("autoDj:getCachedAnalysis", fingerprint),
+    getSummaries: (fingerprints: string[]) =>
+      ipcRenderer.invoke("autoDj:getSummaries", fingerprints),
+    cancelPendingAnalyses: () => ipcRenderer.invoke("autoDj:cancelPendingAnalyses"),
     clearAnalysisCache: () => ipcRenderer.invoke("autoDj:clearAnalysisCache"),
     setArmed: (armed: boolean) => ipcRenderer.invoke("autoDj:setArmed", armed),
     enable: (payload: AutoDjEnablePayload) => ipcRenderer.invoke("autoDj:enable", payload),

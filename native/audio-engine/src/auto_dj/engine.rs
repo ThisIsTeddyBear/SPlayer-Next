@@ -206,6 +206,7 @@ pub(crate) struct MixerTelemetry {
     pub ended: AtomicBool,
     pub source_error: AtomicBool,
     pub output_failed: AtomicBool,
+    pub transition_completed: AtomicBool,
     pub applied_epoch: AtomicU64,
 }
 
@@ -220,6 +221,7 @@ impl MixerTelemetry {
             ended: AtomicBool::new(false),
             source_error: AtomicBool::new(false),
             output_failed: AtomicBool::new(false),
+            transition_completed: AtomicBool::new(false),
             applied_epoch: AtomicU64::new(0),
         }
     }
@@ -357,12 +359,18 @@ impl MixSource {
                     if involves_transition {
                         self.transition = None;
                         self.restore = None;
+                        self.telemetry
+                            .transition_completed
+                            .store(false, Ordering::Release);
                     }
                     if self.active == slot {
                         self.pending_plan = None;
                         self.restore = None;
                         self.telemetry.ended.store(false, Ordering::Relaxed);
                         self.telemetry.source_error.store(false, Ordering::Relaxed);
+                        self.telemetry
+                            .transition_completed
+                            .store(false, Ordering::Release);
                         deck.source_ms = deck.start_ms;
                         deck.finished = false;
                         deck.current_speed = deck.tempo;
@@ -386,6 +394,9 @@ impl MixSource {
                     if involves_transition {
                         self.transition = None;
                         self.restore = None;
+                        self.telemetry
+                            .transition_completed
+                            .store(false, Ordering::Release);
                     }
                     if let Some(old) = self.slots[slot].take() {
                         old.shared.stop();
@@ -491,6 +502,9 @@ impl MixSource {
         }
         self.pending_plan = None;
         self.restore = None;
+        self.telemetry
+            .transition_completed
+            .store(false, Ordering::Release);
         let ratio = pending.plan.incoming_tempo_ratio;
         if let Some(deck) = self.slots[outgoing].as_mut() {
             deck.current_speed = 1.0;
@@ -705,6 +719,9 @@ impl MixSource {
             self.active = incoming;
             self.transition = None;
             self.pending_plan = None;
+            self.telemetry
+                .transition_completed
+                .store(true, Ordering::Release);
             if plan.restore_tempo_ms > 0.0 && (ratio - 1.0).abs() > 1e-4 {
                 let duration_frames = ((plan.restore_tempo_ms / 1000.0)
                     * self.sample_rate as f64)
@@ -862,19 +879,25 @@ struct DeckRecord {
     loaded: bool,
 }
 
-impl DeckRecord {
-    fn stop_and_join(&mut self) {
-        if let Some(handle) = self.cancel.take() {
-            handle.cancel();
+/// 立即发出停止信号，把可能阻塞的线程回收放到后台，避免卡住主线程或音频回调
+fn stop_deck_async(mut deck: DeckRecord) {
+    if let Some(handle) = deck.cancel.take() {
+        handle.cancel();
+    }
+    if let Some(shared) = deck.shared.take() {
+        shared.stop();
+    }
+    deck.cover_raw = None;
+    deck.loaded = false;
+    if let Some(decode_thread) = deck.thread.take() {
+        let spawned = thread::Builder::new()
+            .name("autodj-deck-cleanup".to_string())
+            .spawn(move || {
+                let _ = decode_thread.join();
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Failed to spawn Auto DJ deck cleanup thread");
         }
-        if let Some(shared) = self.shared.take() {
-            shared.stop();
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        self.cover_raw = None;
-        self.loaded = false;
     }
 }
 
@@ -970,6 +993,9 @@ impl EngineCore {
         self.telemetry.ended.store(false, Ordering::Release);
         self.telemetry.source_error.store(false, Ordering::Release);
         self.telemetry.output_failed.store(false, Ordering::Release);
+        self.telemetry
+            .transition_completed
+            .store(false, Ordering::Release);
         self.telemetry.set_progress(0.0);
         self.telemetry.set_position_ms(0, 0.0);
         self.telemetry.set_position_ms(1, 0.0);
@@ -1047,19 +1073,21 @@ impl EngineCore {
                         });
                     }
                     if last_phase == PHASE_MIXING && phase != PHASE_MIXING && phase != PHASE_IDLE {
-                        emit(DjEvent {
-                            event_type: "transitionCompleted".to_string(),
-                            state: None,
-                            active_deck: Some(active),
-                            phase: Some(phase),
-                            position_ms: Some(telemetry.position_ms(active)),
-                            duration_ms: Some(duration_ms),
-                            progress: Some(0.0),
-                            transition_kind: transition_kind.clone(),
-                            track_id: track_ids[active].clone(),
-                            outgoing_track_id: None,
-                            incoming_track_id: None,
-                        });
+                        if telemetry.transition_completed.swap(false, Ordering::AcqRel) {
+                            emit(DjEvent {
+                                event_type: "transitionCompleted".to_string(),
+                                state: None,
+                                active_deck: Some(active),
+                                phase: Some(phase),
+                                position_ms: Some(telemetry.position_ms(active)),
+                                duration_ms: Some(duration_ms),
+                                progress: Some(0.0),
+                                transition_kind: transition_kind.clone(),
+                                track_id: track_ids[active].clone(),
+                                outgoing_track_id: None,
+                                incoming_track_id: None,
+                            });
+                        }
                     }
                     if phase == PHASE_ENDED && (!last_ended || (ended && last_phase != PHASE_ENDED)) {
                         emit(DjEvent {
@@ -1308,7 +1336,7 @@ impl DjEngine {
         .await
         .map_err(|error| anyhow!("Auto DJ load task join error: {error}"))??;
 
-        let (mut metadata, duration_ms, deck, shared, tempo_proc, thread, cancel) = prepared;
+        let (mut metadata, duration_ms, deck, shared, tempo_proc, decode_thread, cancel) = prepared;
         let cover_raw = metadata.cover_raw.take();
         let mut old_cleanup: Option<DeckRecord> = None;
         let result = {
@@ -1316,7 +1344,11 @@ impl DjEngine {
             let current = core.load_seq[slot] == seq && core.generation == generation;
             if !current {
                 shared.stop();
-                let _ = thread.join();
+                let _ = thread::Builder::new()
+                    .name("autodj-deck-cleanup".to_string())
+                    .spawn(move || {
+                        let _ = decode_thread.join();
+                    });
                 Err(anyhow!(
                     "[Cancelled] Auto DJ deck load was superseded by a newer load"
                 ))
@@ -1335,7 +1367,7 @@ impl DjEngine {
                     start_ms,
                     shared: Some(Arc::clone(&shared)),
                     tempo_proc: Some(Arc::clone(&tempo_proc)),
-                    thread: Some(thread),
+                    thread: Some(decode_thread),
                     cancel,
                     cover_raw,
                     loaded: true,
@@ -1372,8 +1404,8 @@ impl DjEngine {
                 })
             }
         };
-        if let Some(mut old) = old_cleanup {
-            old.stop_and_join();
+        if let Some(old) = old_cleanup {
+            stop_deck_async(old);
         }
         result
     }
@@ -1407,12 +1439,12 @@ impl DjEngine {
         if let Some(handle) = core.pending_cancels[slot].take() {
             handle.cancel();
         }
-        core.send_command(|epoch| MixCommand::Unload { epoch, slot }, true);
+        core.send_command(|epoch| MixCommand::Unload { epoch, slot }, false);
         if was_active {
             let other = 1 - slot;
             if core.decks[other].loaded {
                 core.active_deck = other;
-                core.send_command(|epoch| MixCommand::Activate { epoch, slot: other }, true);
+                core.send_command(|epoch| MixCommand::Activate { epoch, slot: other }, false);
                 core.telemetry
                     .active_deck
                     .store(other as u8, Ordering::Release);
@@ -1425,8 +1457,7 @@ impl DjEngine {
             monitor.decks[slot] = DeckMonitorMeta::default();
         }
         drop(core);
-        let mut old = old;
-        old.stop_and_join();
+        stop_deck_async(old);
     }
 
     pub fn play(&self) -> Result<()> {
@@ -1491,6 +1522,9 @@ impl DjEngine {
         let decks = std::mem::take(&mut core.decks);
         core.telemetry.phase.store(PHASE_IDLE, Ordering::Release);
         core.telemetry.ended.store(false, Ordering::Release);
+        core.telemetry
+            .transition_completed
+            .store(false, Ordering::Release);
         core.telemetry.set_progress(0.0);
         core.telemetry.set_position_ms(0, 0.0);
         core.telemetry.set_position_ms(1, 0.0);
@@ -1503,8 +1537,8 @@ impl DjEngine {
             core.emit(DjEvent::state("stopped"));
         }
         drop(core);
-        for mut deck in decks {
-            deck.stop_and_join();
+        for deck in decks {
+            stop_deck_async(deck);
         }
     }
 
@@ -1681,8 +1715,8 @@ impl DjEngine {
             }
             (dominant, other, source, gain, track_id, other_record)
         };
-        let (dominant, _other, source, gain, track_id, mut other_record) = target;
-        other_record.stop_and_join();
+        let (dominant, _other, source, gain, track_id, other_record) = target;
+        stop_deck_async(other_record);
         let options = DeckLoadOptions {
             source,
             start_ms: position_ms,

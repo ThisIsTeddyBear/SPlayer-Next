@@ -162,7 +162,13 @@ export const initDatabase = (): void => {
       track_id TEXT,
       data TEXT NOT NULL,
       analyzed_at INTEGER NOT NULL,
-      last_used_at INTEGER NOT NULL
+      last_used_at INTEGER NOT NULL,
+      bpm REAL,
+      bpm_confidence REAL,
+      camelot_number INTEGER,
+      camelot_letter TEXT,
+      energy REAL,
+      duration_ms REAL
     );
     CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_last_used
       ON auto_dj_analysis(last_used_at);
@@ -302,6 +308,25 @@ export const initDatabase = (): void => {
     CREATE INDEX IF NOT EXISTS idx_remote_playlists_generation
       ON remote_playlists(server_id, generation);
 
+  `);
+  // 旧版本分析缓存表没有摘要列和索引，启动时按需补齐
+  const analysisColumns = db.prepare("PRAGMA table_info(auto_dj_analysis)").all() as {
+    name: string;
+  }[];
+  const ensureAnalysisColumn = (name: string, definition: string): void => {
+    if (analysisColumns.some((column) => column.name === name)) return;
+    db.exec(`ALTER TABLE auto_dj_analysis ADD COLUMN ${name} ${definition}`);
+  };
+  ensureAnalysisColumn("bpm", "REAL");
+  ensureAnalysisColumn("bpm_confidence", "REAL");
+  ensureAnalysisColumn("camelot_number", "INTEGER");
+  ensureAnalysisColumn("camelot_letter", "TEXT");
+  ensureAnalysisColumn("energy", "REAL");
+  ensureAnalysisColumn("duration_ms", "REAL");
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_bpm ON auto_dj_analysis(bpm);
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_camelot
+      ON auto_dj_analysis(camelot_number, camelot_letter);
   `);
   migrate(db);
   libraryLog.info(`数据库已初始化: ${dbPath}`);

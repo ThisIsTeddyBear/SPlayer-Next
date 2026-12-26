@@ -247,4 +247,40 @@ describe("auto DJ ranking", () => {
     ]);
     expect(ranked.map((item) => item.track.id)).toEqual(["next"]);
   });
+
+  it("can rank summary-only candidates from the full-queue index", () => {
+    const context = baseContext();
+    const ranked = rankCandidates(context, [
+      {
+        track: makeTrack("compatible"),
+        queueIndex: 0,
+        analysis: null,
+        summary: {
+          fingerprint: "fp-c",
+          bpm: 120,
+          bpmConfidence: 0.9,
+          camelot: camelotFromTonic(9, "minor"),
+          energy: 0.6,
+          durationMs: 180_000,
+        },
+      },
+      {
+        track: makeTrack("incompatible"),
+        queueIndex: 1,
+        analysis: null,
+        summary: {
+          fingerprint: "fp-i",
+          bpm: 173,
+          bpmConfidence: 0.9,
+          camelot: camelotFromTonic(2, "major"),
+          energy: 0.2,
+          durationMs: 180_000,
+        },
+      },
+    ]);
+    expect(ranked[0].track.id).toBe("compatible");
+    expect(ranked[0].breakdown.bpm).toBeCloseTo(1, 5);
+    expect(ranked[0].breakdown.harmonic).toBe(1);
+    expect(ranked[0].reasons).not.toContain("missing-bpm");
+  });
 });

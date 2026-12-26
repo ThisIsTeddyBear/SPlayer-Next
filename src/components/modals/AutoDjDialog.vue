@@ -139,7 +139,7 @@ const setTransition = (value: TransitionDurationSetting): void => {
           </div>
           <div v-if="store.phase === 'mixing'" class="h-1 rounded-full bg-on-surface/10 overflow-hidden">
             <div
-              class="h-full bg-primary transition-[width] duration-150"
+              class="h-full bg-primary"
               :style="{ width: `${Math.round(store.transitionProgress * 100)}%` }"
             />
           </div>

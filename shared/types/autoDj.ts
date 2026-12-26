@@ -92,6 +92,16 @@ export interface TrackAnalysis {
   analyzedAt: number;
 }
 
+/** 轻量分析摘要，用于整队列候选检索与排序 */
+export interface TrackAnalysisSummary {
+  fingerprint: string;
+  bpm: number;
+  bpmConfidence: number;
+  camelot: CamelotKey | null;
+  energy: number;
+  durationMs: number;
+}
+
 export type AutoDjMode = "smart" | "party" | "chill" | "energy" | "discovery";
 
 export type TransitionBars = 2 | 4 | 8 | 16;
@@ -295,6 +305,7 @@ export interface AutoDjCandidate {
   track: Track;
   queueIndex: number;
   analysis: TrackAnalysis | null;
+  summary?: TrackAnalysisSummary | null;
 }
 
 export interface AutoDjScoreBreakdown {
@@ -342,6 +353,10 @@ export interface AutoDjApi {
   getCachedAnalysis: (
     fingerprint: string,
   ) => Promise<import("./player").IpcResponse<TrackAnalysis | null>>;
+  getSummaries: (
+    fingerprints: string[],
+  ) => Promise<import("./player").IpcResponse<Record<string, TrackAnalysisSummary>>>;
+  cancelPendingAnalyses: () => Promise<import("./player").IpcResponse>;
   clearAnalysisCache: () => Promise<import("./player").IpcResponse>;
   setArmed: (armed: boolean) => Promise<import("./player").IpcResponse>;
   enable: (

@@ -54,10 +54,9 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
       <div class="flex items-center gap-2 min-w-0">
         <TrackInfo compact class="flex-1">
           <template #title-trailing>
-            <div class="flex items-center gap-1 min-w-0">
-              <AutoDjStatusChip />
+            <div class="flex items-center shrink-0 gap-1">
               <SButton
-                class="-my-1 shrink-0"
+                class="-my-1"
                 type="primary"
                 variant="text"
                 circle
@@ -81,7 +80,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
               >
                 <template #trigger>
                   <SButton
-                    class="-my-1 shrink-0"
+                    class="-my-1"
                     type="primary"
                     variant="text"
                     circle
@@ -137,10 +136,9 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
     <div class="grid grid-cols-[1fr_auto_1fr] items-center h-full px-3 gap-3">
       <TrackInfo>
         <template #title-trailing>
-          <div class="flex items-center gap-1 min-w-0">
-            <AutoDjStatusChip />
+          <div class="flex items-center shrink-0 gap-1">
             <SButton
-              class="-my-1 shrink-0"
+              class="-my-1"
               type="primary"
               variant="text"
               circle
@@ -164,7 +162,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
             >
               <template #trigger>
                 <SButton
-                  class="-my-1 shrink-0"
+                  class="-my-1"
                   type="primary"
                   variant="text"
                   circle

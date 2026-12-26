@@ -4,6 +4,7 @@ import type {
   AutoDjRankedCandidate,
   AutoDjRankingContext,
   AutoDjScoreBreakdown,
+  CamelotKey,
   TrackAnalysis,
 } from "../types/autoDj";
 import { getModeProfile } from "./autoDjModes";
@@ -84,16 +85,30 @@ export const deterministicHash01 = (seed: number, value: string): number => {
   return (hash >>> 0) / 4294967296;
 };
 
+const candidateBpm = (candidate: AutoDjCandidate): number => {
+  const fromAnalysis = candidate.analysis?.beatGrid?.bpm ?? candidate.analysis?.bpm ?? 0;
+  if (fromAnalysis > 0) return fromAnalysis;
+  const fromSummary = candidate.summary?.bpm ?? 0;
+  return fromSummary > 0 ? fromSummary : 0;
+};
+
+const candidateCamelot = (candidate: AutoDjCandidate): CamelotKey | null => {
+  return candidate.analysis?.key?.camelot ?? candidate.summary?.camelot ?? null;
+};
+
+const candidateEnergy = (candidate: AutoDjCandidate): number | null => {
+  const energy = candidate.analysis?.energy ?? candidate.summary?.energy;
+  return typeof energy === "number" && Number.isFinite(energy) ? energy : null;
+};
+
 const scoreBpm = (
-  current: TrackAnalysis | null,
-  candidate: TrackAnalysis | null,
+  currentBpm: number,
+  nextBpm: number,
 ): { score: number; reason: string } => {
-  const currentBpm = current?.beatGrid?.bpm ?? current?.bpm ?? 0;
-  const candidateBpm = candidate?.beatGrid?.bpm ?? candidate?.bpm ?? 0;
-  if (!(currentBpm > 0) || !(candidateBpm > 0)) {
+  if (!(currentBpm > 0) || !(nextBpm > 0)) {
     return { score: NEUTRAL_SCORE, reason: "missing-bpm" };
   }
-  const folded = foldBpmToReference(candidateBpm, currentBpm);
+  const folded = foldBpmToReference(nextBpm, currentBpm);
   const distance = Math.abs(Math.log2(folded.effectiveBpm / currentBpm));
   if (distance <= MAX_TEMPO_DEVIATION) {
     const score = 1 - (distance / MAX_TEMPO_DEVIATION) * 0.25;
@@ -103,20 +118,22 @@ const scoreBpm = (
     };
   }
   if (distance <= WEAK_TEMPO_DEVIATION) {
-    const score = 0.75 * (1 - (distance - MAX_TEMPO_DEVIATION) / (WEAK_TEMPO_DEVIATION - MAX_TEMPO_DEVIATION));
+    const score =
+      0.75 *
+      (1 - (distance - MAX_TEMPO_DEVIATION) / (WEAK_TEMPO_DEVIATION - MAX_TEMPO_DEVIATION));
     return { score: Math.max(0, score), reason: "bpm-close" };
   }
   return { score: 0.05, reason: "bpm-far" };
 };
 
 const scoreHarmonic = (
-  current: TrackAnalysis | null,
-  candidate: TrackAnalysis | null,
+  currentKey: CamelotKey | null,
+  nextKey: CamelotKey | null,
   harmonicMixing: boolean,
 ): { score: number; reason: string } => {
   if (!harmonicMixing) return { score: NEUTRAL_SCORE, reason: "harmonic-off" };
-  if (!current?.key || !candidate?.key) return { score: NEUTRAL_SCORE, reason: "missing-key" };
-  const score = camelotCompatibility(current.key.camelot, candidate.key.camelot);
+  if (!currentKey || !nextKey) return { score: NEUTRAL_SCORE, reason: "missing-key" };
+  const score = camelotCompatibility(currentKey, nextKey);
   return {
     score,
     reason: score >= 0.8 ? "harmonic-strong" : score >= 0.5 ? "harmonic-ok" : "harmonic-clash",
@@ -124,16 +141,16 @@ const scoreHarmonic = (
 };
 
 const scoreEnergy = (
-  current: TrackAnalysis | null,
-  candidate: TrackAnalysis | null,
+  currentEnergy: number | null,
+  nextEnergy: number | null,
   profile: AutoDjModeProfile,
 ): { score: number; reason: string } => {
-  if (!candidate || !Number.isFinite(candidate.energy)) {
+  if (nextEnergy === null) {
     return { score: NEUTRAL_SCORE, reason: "missing-energy" };
   }
-  const currentEnergy = current && Number.isFinite(current.energy) ? current.energy : 0.5;
-  const target = Math.max(0, Math.min(1, currentEnergy + profile.energyTargetBias));
-  const diff = Math.abs(candidate.energy - target);
+  const baseline = currentEnergy ?? 0.5;
+  const target = Math.max(0, Math.min(1, baseline + profile.energyTargetBias));
+  const diff = Math.abs(nextEnergy - target);
   const score = Math.max(0, 1 - diff * 1.35);
   return { score, reason: diff <= 0.12 ? "energy-target" : "energy-off" };
 };
@@ -220,16 +237,23 @@ export const rankCandidates = (
 ): AutoDjRankedCandidate[] => {
   const profile = getModeProfile(context.mode);
   const weights = profile.weights;
+  const currentBpm = context.currentAnalysis?.beatGrid?.bpm ?? context.currentAnalysis?.bpm ?? 0;
+  const currentCamelot = context.currentAnalysis?.key?.camelot ?? null;
+  const currentEnergy =
+    typeof context.currentAnalysis?.energy === "number" &&
+    Number.isFinite(context.currentAnalysis.energy)
+      ? context.currentAnalysis.energy
+      : null;
   const ranked: AutoDjRankedCandidate[] = [];
   for (const candidate of candidates) {
     if (candidate.track.id === context.currentTrack.id) continue;
-    const bpm = scoreBpm(context.currentAnalysis, candidate.analysis);
+    const bpm = scoreBpm(currentBpm, candidateBpm(candidate));
     const harmonic = scoreHarmonic(
-      context.currentAnalysis,
-      candidate.analysis,
+      currentCamelot,
+      candidateCamelot(candidate),
       context.harmonicMixing,
     );
-    const energy = scoreEnergy(context.currentAnalysis, candidate.analysis, profile);
+    const energy = scoreEnergy(currentEnergy, candidateEnergy(candidate), profile);
     const genre = scoreGenre(context.currentTrack, candidate.track);
     const preference = scorePreference(context, candidate, profile);
     const breakdown: AutoDjScoreBreakdown = {
