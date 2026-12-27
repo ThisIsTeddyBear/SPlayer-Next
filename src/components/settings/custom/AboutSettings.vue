@@ -137,6 +137,7 @@ onMounted(async () => {
         <div class="flex items-center gap-2 mr-auto">
           <span class="text-lg font-logo text-on-surface">{{ REPO_NAME }}</span>
           <STag type="primary" size="small" round>v{{ APP_VERSION }}</STag>
+          <span class="text-sm text-on-surface-variant">Developed by TEDDY</span>
           <STag v-if="IS_APPX" type="primary" size="small" round>
             {{ t("settings.storeVersion") }}
           </STag>
