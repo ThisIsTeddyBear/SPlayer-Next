@@ -35,7 +35,6 @@ const props = withDefaults(defineProps<CoverListProps>(), {
   virtual: true,
   minSize: 140,
   gap: 20,
-  rounded: "rounded-xl",
   paddingX: 0,
   paddingTop: 0,
   paddingBottom: 0,

@@ -5,8 +5,6 @@ import { useSettingsStore } from "@/stores/settings";
 import { useUserStore } from "@/stores/user";
 import { toast } from "@/composables/useToast";
 import { loadArtist as loadArtistService } from "@/services/artistLoader";
-import { fetchArtistSongs } from "@/apis/artist/netease";
-import { fetchQQMusicArtistSongs } from "@/apis/artist/qqmusic";
 import { navigateToAlbum } from "@/utils/navigate";
 import SongList from "@/components/list/SongList.vue";
 import { formatTime } from "@/utils/time";
@@ -97,34 +95,7 @@ const loadArtist = async (): Promise<void> => {
 
 /** 触底加载 */
 const onReachBottom = async (): Promise<void> => {
-  if (
-    (source !== "netease" && source !== "qqmusic") ||
-    !hasMoreSongs.value ||
-    loadingMore.value ||
-    !artist.value
-  )
-    return;
-  const current = artist.value;
-  loadingMore.value = true;
-  try {
-    const { tracks, more } =
-      source === "qqmusic"
-        ? await fetchQQMusicArtistSongs(decodeURIComponent(id), current.tracks.length)
-        : await fetchArtistSongs(decodeURIComponent(id), current.tracks.length);
-    if (loadAbort?.signal.aborted || artist.value?.id !== current.id) return;
-    if (tracks.length === 0) {
-      hasMoreSongs.value = false;
-      return;
-    }
-    artist.value = {
-      ...current,
-      tracks: [...current.tracks, ...tracks],
-      trackCount: source === "qqmusic" ? current.trackCount : current.tracks.length + tracks.length,
-    };
-    hasMoreSongs.value = more;
-  } finally {
-    loadingMore.value = false;
-  }
+  return;
 };
 
 loadArtist();
@@ -185,7 +156,11 @@ const songListRef = shallowRef<InstanceType<typeof SongList> | null>(null);
 
 /** 更多菜单 */
 const moreMenuItems = computed<DropdownMenuItem[]>(() => [
-  { key: "batchManage", label: t("songList.batch.manage"), icon: IconLucideListChecks },
+  {
+    key: "batchManage",
+    label: t("songList.batch.manage"),
+    icon: IconLucideListChecks,
+  },
 ]);
 
 const handleMoreMenu = (key: string) => {
@@ -368,6 +343,7 @@ const albumItems = computed<CoverItem[]>(() => {
               enable-sort
               @scroll="handleListScroll"
               @change="loadArtist"
+              @track-updated="loadArtist"
               @reach-bottom="onReachBottom"
             />
           </div>
@@ -393,8 +369,12 @@ const albumItems = computed<CoverItem[]>(() => {
       <div v-else-if="error" key="error" class="flex-1 flex items-center justify-center px-6">
         <div class="text-center text-red-500/85">
           <IconLucideTriangleAlert class="size-14 mx-auto mb-4 opacity-50" />
-          <div class="text-sm font-medium mb-1">{{ t("search.errorTitle") }}</div>
-          <div class="text-xs opacity-80 break-all max-w-xs mb-4">{{ error }}</div>
+          <div class="text-sm font-medium mb-1">
+            {{ t("search.errorTitle") }}
+          </div>
+          <div class="text-xs opacity-80 break-all max-w-xs mb-4">
+            {{ error }}
+          </div>
           <SButton type="primary" variant="secondary" @click="loadArtist">
             <template #icon><IconLucideRefreshCw /></template>
             {{ t("common.retry") }}

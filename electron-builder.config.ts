@@ -2,7 +2,7 @@ import type { Configuration } from "electron-builder";
 import { readFileSync } from "node:fs";
 import { SUPPORTED_AUDIO_EXTENSIONS } from "./shared/utils/audioFile";
 
-/** 音频后缀注册为文件关联 */
+/** Register supported audio extensions as file associations. */
 const fileAssociations = [...SUPPORTED_AUDIO_EXTENSIONS].map((extension) => {
   const ext = extension.slice(1);
   return {
@@ -12,25 +12,33 @@ const fileAssociations = [...SUPPORTED_AUDIO_EXTENSIONS].map((extension) => {
   };
 });
 
-const packageVersion = JSON.parse(readFileSync("package.json", "utf8")).version as string;
-const prereleaseChannel = /-(alpha|beta)(?:\.|$)/.exec(packageVersion)?.[1];
+const { version: packageVersion, repository } = JSON.parse(
+  readFileSync("package.json", "utf8"),
+) as { version: string; repository: { url: string } };
+const [owner, repo] = new URL(repository.url).pathname.slice(1).split("/");
+const prereleaseChannel = /-(alpha|beta|nightly)(?:\.|$)/.exec(packageVersion)?.[1];
 const inferredUpdateChannel = prereleaseChannel ?? "latest";
 const updateChannel = process.env.UPDATE_CHANNEL ?? inferredUpdateChannel;
 
-if (updateChannel !== "latest" && updateChannel !== "beta" && updateChannel !== "alpha") {
-  throw new Error(`不支持的更新通道: ${updateChannel}`);
+if (
+  updateChannel !== "latest" &&
+  updateChannel !== "beta" &&
+  updateChannel !== "alpha" &&
+  updateChannel !== "nightly"
+) {
+  throw new Error(`Unsupported update channel: ${updateChannel}`);
 }
 if (packageVersion.includes("-") && !prereleaseChannel) {
-  throw new Error(`不支持的预发布版本格式: ${packageVersion}`);
+  throw new Error(`Unsupported prerelease version format: ${packageVersion}`);
 }
 if (updateChannel !== inferredUpdateChannel) {
-  throw new Error(`版本 ${packageVersion} 与更新通道 ${updateChannel} 不匹配`);
+  throw new Error(`Version ${packageVersion} does not match update channel ${updateChannel}`);
 }
 
 const config: Configuration = {
-  appId: "top.imsyy.splayer-next",
+  appId: "io.github.thisisteddybear.splayer-next",
   productName: "SPlayer-Next",
-  copyright: "Copyright © imsyy 2025",
+  copyright: "Copyright © 2025 imsyy · © 2026 TEDDY and SPlayer-Next contributors",
   directories: { buildResources: "public" },
   fileAssociations,
   afterPack: "./scripts/after-pack.ts",
@@ -56,8 +64,7 @@ const config: Configuration = {
     "!**/{CHANGELOG,README,readme}*",
     "!**/node_modules/better-sqlite3/{deps,src}/**",
   ],
-  // 保留的语言
-  electronLanguages: ["zh-CN", "en-US"],
+  electronLanguages: ["en-US"],
   asarUnpack: ["public/**"],
   extraResources: [
     {
@@ -70,11 +77,7 @@ const config: Configuration = {
       to: "native",
       filter: ["*.node"],
     },
-    {
-      from: "resources/afp",
-      to: "afp",
-      filter: ["afp.mjs", "afp.wasm.mjs"],
-    },
+    { from: "resources/shazam", to: "shazam", filter: ["sigx.cjs", "sigx.wasm"] },
     {
       from: "native/media-ctrl",
       to: "native",
@@ -96,6 +99,12 @@ const config: Configuration = {
       filter: ["*.node"],
     },
   ],
+  extraFiles: [
+    {
+      from: "LICENSE",
+      to: "LICENSE",
+    },
+  ],
   win: {
     executableName: "SPlayer-Next",
     icon: "public/icons/logo.ico",
@@ -106,7 +115,7 @@ const config: Configuration = {
   },
   nsis: {
     oneClick: false,
-    guid: "top.imsyy.splayer-next",
+    guid: "io.github.thisisteddybear.splayer-next",
     installerIcon: "public/icons/favicon.ico",
     uninstallerIcon: "public/icons/favicon.ico",
     artifactName: "${productName}-${version}-${arch}-setup.${ext}",
@@ -148,7 +157,7 @@ const config: Configuration = {
     executableName: "SPlayer-Next",
     icon: "public/icons/favicon-512x512.png",
     artifactName: "${name}-${version}-${arch}.${ext}",
-    maintainer: "imsyy.top",
+    maintainer: "TEDDY",
     category: "Audio;Music;AudioVideo;",
     target: ["AppImage", "deb", "rpm", "tar.gz", "pacman"],
     syncDesktopName: true,
@@ -176,8 +185,8 @@ const config: Configuration = {
   },
   publish: {
     provider: "github",
-    owner: "SPlayer-Dev",
-    repo: "SPlayer-Next",
+    owner,
+    repo,
     channel: updateChannel,
   },
 };

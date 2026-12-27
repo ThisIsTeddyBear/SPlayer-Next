@@ -4,6 +4,7 @@ import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import DEFAULT_COVER from "@/assets/images/song.jpg";
 import BackgroundRender from "./BackgroundRender.vue";
+import DynamicBackground from "./DynamicBackground.vue";
 
 const media = useMediaStore();
 const settings = useSettingsStore();
@@ -13,7 +14,7 @@ const bgType = computed(() => settings.player.playerBgType as string);
 
 /**
  * 背景是否就绪
- * 展开后延迟 500ms 再挂载，收起后延迟 500ms 卸载以释放 WebGL 上下文 / 模糊位图
+ * 展开后立即挂载，收起后延迟 500ms 卸载以释放 WebGL 上下文 / 模糊位图
  */
 const bgReady = ref(false);
 let bgReadyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -23,12 +24,7 @@ watch(
   (expanded) => {
     clearTimeout(bgReadyTimer);
     if (expanded) {
-      // 已就绪（快速收起后又展开）则保留，避免无谓地卸载重建
-      if (!bgReady.value) {
-        bgReadyTimer = setTimeout(() => {
-          bgReady.value = true;
-        }, 500);
-      }
+      bgReady.value = true;
     } else {
       // 等收起动画结束后再卸载
       bgReadyTimer = setTimeout(() => {
@@ -39,8 +35,6 @@ watch(
   { immediate: true },
 );
 
-onBeforeUnmount(() => clearTimeout(bgReadyTimer));
-
 // 流体背景播放态
 const bgPlaying = computed(() => {
   if (!status.isPlayerExpanded) return false;
@@ -48,53 +42,67 @@ const bgPlaying = computed(() => {
   return true;
 });
 
+const dynamicLyricFocus = computed(() => {
+  if (
+    settings.player.coverLayout === "fullscreen" ||
+    status.fullQueueOpen ||
+    media.parsedLyric.length === 0
+  ) {
+    return 50;
+  }
+  return (settings.player.coverLyricRatio + (1 - settings.player.coverLyricRatio) * 0.52) * 100;
+});
+
+const dynamicTransitionProfile = computed(() =>
+  status.duration > 0 && status.position >= status.duration - 2_000 ? "normal" : "skip",
+);
+
 // 模糊模式：双缓冲层，切歌时交叉淡入淡出
-const initialCover = media.track?.cover || media.track?.coverOriginal || DEFAULT_COVER;
+const cover = ref(media.track?.cover || DEFAULT_COVER);
+watch([() => media.track?.cover, () => status.trackLoading] as const, ([thumbnail, loading]) => {
+  if (thumbnail || !loading) cover.value = thumbnail || DEFAULT_COVER;
+});
+
 const blurLayers = reactive([
-  { src: initialCover, active: true },
+  { src: cover.value, active: true },
   { src: "", active: false },
 ]);
 let currentLayerIndex = 0;
 let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
-watch(
-  [() => media.track?.cover || media.track?.coverOriginal, () => status.isPlayerExpanded],
-  ([newCover, expanded]) => {
-    if (!expanded) return;
-    const token = ++switchToken;
+watch([cover, () => status.isPlayerExpanded, bgType] as const, ([targetCover, expanded, type]) => {
+  const token = ++switchToken;
 
-    if (preloadImg) {
-      preloadImg.src = "";
-      preloadImg = null;
-    }
-    const targetCover = newCover || DEFAULT_COVER;
-    // 相同不切换
-    if (blurLayers[currentLayerIndex].src === targetCover) return;
-    const nextIndex = currentLayerIndex === 0 ? 1 : 0;
-    const switchLayer = (src: string) => {
+  if (preloadImg) {
+    preloadImg.src = "";
+    preloadImg = null;
+  }
+  if (!expanded || type !== "blur") return;
+  if (blurLayers[currentLayerIndex].src === targetCover) return;
+  const nextIndex = currentLayerIndex === 0 ? 1 : 0;
+  const switchLayer = (src: string) => {
+    if (token !== switchToken) return;
+    preloadImg = null;
+    blurLayers[nextIndex].src = src;
+    nextTick(() => {
       if (token !== switchToken) return;
-      preloadImg = null;
-      blurLayers[nextIndex].src = src;
-      nextTick(() => {
+      requestAnimationFrame(() => {
         if (token !== switchToken) return;
-        requestAnimationFrame(() => {
-          if (token !== switchToken) return;
-          blurLayers[nextIndex].active = true;
-          blurLayers[currentLayerIndex].active = false;
-          currentLayerIndex = nextIndex;
-        });
+        blurLayers[nextIndex].active = true;
+        blurLayers[currentLayerIndex].active = false;
+        currentLayerIndex = nextIndex;
       });
-    };
-    const img = new Image();
-    preloadImg = img;
-    img.src = targetCover;
-    img
-      .decode()
-      .then(() => switchLayer(targetCover))
-      .catch(() => switchLayer(DEFAULT_COVER));
-  },
-);
+    });
+  };
+  const img = new Image();
+  preloadImg = img;
+  img.src = targetCover;
+  img
+    .decode()
+    .then(() => switchLayer(targetCover))
+    .catch(() => switchLayer(DEFAULT_COVER));
+});
 
 onBeforeUnmount(() => {
   clearTimeout(bgReadyTimer);
@@ -126,17 +134,30 @@ onBeforeUnmount(() => {
       />
     </div>
   </Transition>
+  <!-- 动态背景 -->
+  <Transition v-else-if="bgType === 'dynamic'" name="bg-fade">
+    <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
+      <DynamicBackground
+        :album="cover"
+        :playing="bgPlaying"
+        :lyric-focus="dynamicLyricFocus"
+        :transition-profile="dynamicTransitionProfile"
+        :preset="settings.player.dynamicBackgroundPreset"
+      />
+    </div>
+  </Transition>
   <!-- 流体背景 -->
   <Transition v-else-if="bgType === 'animation'" name="bg-fade">
     <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
       <BackgroundRender
-        :album="media.track?.cover || DEFAULT_COVER"
+        :album="cover"
         :playing="bgPlaying"
         :fps="settings.player.playerBgFps"
         :flow-speed="settings.player.playerBgFlowSpeed"
         :render-scale="settings.player.playerBgRenderScale"
         :has-lyric="media.parsedLyric.length > 0"
         :enable-beat="settings.player.playerBgBeat"
+        :render-engine="settings.player.playerBgRenderer"
       />
     </div>
   </Transition>

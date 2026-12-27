@@ -1,55 +1,169 @@
-//! 跨平台统一的音频输出（纯 cpal，无 rodio）。
-//!
-//! cpal 0.18 起各后端的 `Stream` 均为 `Send`，可直接由 `PlaybackHandle` 持有，
-//! 无需再为 `!Send` 做专用线程隔离。`AudioOutput` 只负责解析输出设备与配置：
-//! 设备采样率即播放重采样目标，每次加载/seek 音源时按该配置创建独立输出流。
-
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
 use tracing::{debug, info, warn};
 
+#[cfg(target_os = "windows")]
+use crate::decoder;
 use crate::error::{AudioErrorKind, AudioResultExt};
+#[cfg(target_os = "windows")]
+use crate::priority;
 use crate::source::DecoderSource;
 
-/// 输出失败回调：实时错误线程调用，只允许发送轻量事件。
-/// 禁止获取 `InnerPlayer` 锁、join 线程、枚举设备、创建新流或调用 NAPI async 方法。
+#[cfg(target_os = "windows")]
+mod exclusive;
+
 pub type OutputFailureCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
-/// 输出设备与配置句柄。`Send`，可放进 `InnerPlayer` 而不需 `unsafe impl Send`。
-///
-/// 不持有 `cpal::Stream`——输出流由每次加载音源时的 `PlaybackHandle::attach` 按此配置创建，
-/// 因此切歌时无需跨线程移交流，也天然避免新旧流重叠占用设备。
+/// 输出流样本源。普通播放由 DecoderSource 实现，Auto DJ 由双 deck 混音器实现。
+pub(crate) trait OutputSampleSource: Iterator<Item = f32> {
+    fn is_finished(&self) -> bool {
+        false
+    }
+
+    fn mark_finished_played(&self) {}
+}
+
+const GAIN_RAMP_MS: u64 = 5;
+
+#[cfg(target_os = "windows")]
+thread_local! {
+    // CPAL 的回调线程由后端创建，在首次回调时为每个线程只提升一次优先级。
+    static CPAL_OUTPUT_PRIORITY: () = priority::boost_current_audio_thread("cpal-output");
+}
+
+struct GainSmoother {
+    current: f32,
+    target: f32,
+    step: f32,
+    remaining_frames: usize,
+}
+
+impl GainSmoother {
+    fn new(initial: f32) -> Self {
+        Self {
+            current: initial,
+            target: initial,
+            step: 0.0,
+            remaining_frames: 0,
+        }
+    }
+
+    fn set_target(&mut self, target: f32, ramp_frames: usize) {
+        if (target - self.target).abs() <= f32::EPSILON {
+            return;
+        }
+        self.target = target;
+        self.remaining_frames = ramp_frames.max(1);
+        self.step = (target - self.current) / self.remaining_frames as f32;
+    }
+
+    fn next_frame(&mut self) -> f32 {
+        if self.remaining_frames == 0 {
+            return self.current;
+        }
+        self.current += self.step;
+        self.remaining_frames -= 1;
+        if self.remaining_frames == 0 {
+            self.current = self.target;
+        }
+        self.current
+    }
+}
+
+pub enum OutputStream {
+    Shared(cpal::Stream),
+    #[cfg(target_os = "windows")]
+    Exclusive(exclusive::ExclusiveStream),
+}
+
+impl OutputStream {
+    pub fn play(&self) -> Result<()> {
+        match self {
+            Self::Shared(stream) => stream.play().map_err(Into::into),
+            #[cfg(target_os = "windows")]
+            Self::Exclusive(stream) => stream.play(),
+        }
+    }
+
+    pub fn pause(&self) -> Result<()> {
+        match self {
+            Self::Shared(stream) => stream.pause().map_err(Into::into),
+            #[cfg(target_os = "windows")]
+            Self::Exclusive(stream) => stream.pause(),
+        }
+    }
+
+    pub fn stop(&self) {
+        #[cfg(target_os = "windows")]
+        if let Self::Exclusive(stream) = self {
+            stream.stop();
+        }
+    }
+}
+
+enum OutputBackend {
+    Shared {
+        device: cpal::Device,
+        config: SupportedStreamConfig,
+    },
+    #[cfg(target_os = "windows")]
+    Exclusive(exclusive::ExclusiveConfig),
+}
+
 pub struct AudioOutput {
-    device: cpal::Device,
-    config: SupportedStreamConfig,
-    /// 该输出流的单调代次，用于诊断和过滤销毁后迟到的流错误
+    backend: OutputBackend,
     generation: u64,
     on_failure: OutputFailureCallback,
 }
 
 impl AudioOutput {
-    /// 解析输出设备与配置
     ///
     /// # Arguments
-    /// * `device_id` - 输出设备 ID，`None` 走系统默认设备
-    /// * `requested_sample_rate` - 期望输出采样率；设备支持时按此速率打开（音源精确采样率），
-    ///   否则回退到设备默认配置。`None` 表示直接用设备默认配置
-    /// * `generation` - 输出流单调代次，见 [`AudioOutput`] 字段说明
-    /// * `on_failure` - 运行期流错误回调，见 [`OutputFailureCallback`]
     ///
     /// # Errors
-    /// - 找不到指定设备
-    /// - 无可用音频设备
     pub fn new(
         device_id: Option<&str>,
         requested_sample_rate: Option<u32>,
+        requested_channels: Option<u16>,
+        requested_bits_per_sample: Option<u32>,
+        exclusive_audio: bool,
         generation: u64,
         on_failure: OutputFailureCallback,
     ) -> Result<Self> {
+        #[cfg(target_os = "windows")]
+        if exclusive_audio {
+            let device_id = device_id.map(str::to_owned);
+            let config_device_id = device_id.clone();
+            let config = run_in_mta(move || {
+                exclusive::ExclusiveConfig::new(
+                    config_device_id.as_deref(),
+                    requested_sample_rate.unwrap_or(decoder::DEFAULT_TARGET_SAMPLE_RATE),
+                    requested_channels.unwrap_or(decoder::DEFAULT_OUTPUT_CHANNELS),
+                    requested_bits_per_sample.unwrap_or(24),
+                    true,
+                )
+            })
+            .with_audio_kind(AudioErrorKind::Device)?;
+            info!(
+                device = device_id.as_deref().unwrap_or("system-default"),
+                sample_rate = config.sample_rate(),
+                channels = config.channels(),
+                sample_format = config.sample_format_name(),
+                "打开 WASAPI 独占音频输出"
+            );
+            return Ok(Self {
+                backend: OutputBackend::Exclusive(config),
+                generation,
+                on_failure,
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = exclusive_audio;
+
         let (device, config) = open_device(device_id, requested_sample_rate)
             .with_audio_kind(AudioErrorKind::Device)?;
         info!(
@@ -59,54 +173,132 @@ impl AudioOutput {
             "打开音频输出配置"
         );
         Ok(Self {
-            device,
-            config,
+            backend: OutputBackend::Shared { device, config },
             generation,
             on_failure,
         })
     }
 
-    /// 实际输出流采样率（播放重采样目标）
     pub fn sample_rate(&self) -> u32 {
-        self.config.sample_rate()
+        match &self.backend {
+            OutputBackend::Shared { config, .. } => config.sample_rate(),
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => config.sample_rate(),
+        }
     }
 
-    /// 实际输出流声道数
     pub fn channels(&self) -> u16 {
-        self.config.channels()
+        match &self.backend {
+            OutputBackend::Shared { config, .. } => config.channels(),
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => config.channels(),
+        }
     }
 
-    /// 按本配置创建一次播放的输出流，实时回调从 `source` 拉取样本。
-    /// 调用方持有返回的 `Stream`，直到本次播放结束。
+    pub fn is_bit_perfect(&self) -> bool {
+        match &self.backend {
+            OutputBackend::Shared { .. } => false,
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => config.is_bit_perfect(),
+        }
+    }
+
+    pub fn is_exclusive(&self) -> bool {
+        match &self.backend {
+            OutputBackend::Shared { .. } => false,
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(_) => true,
+        }
+    }
+
+    pub fn output_bits(&self) -> u32 {
+        match &self.backend {
+            OutputBackend::Shared { config, .. } => config.sample_format().sample_size() as u32 * 8,
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => config.valid_bits_per_sample(),
+        }
+    }
+
+    pub fn output_format(&self) -> String {
+        match &self.backend {
+            OutputBackend::Shared { config, .. } => config.sample_format().to_string(),
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => config.sample_format_name().to_owned(),
+        }
+    }
+
     pub(crate) fn build_stream(
         &self,
         source: DecoderSource,
         volume: Arc<AtomicU32>,
         stopped: Arc<AtomicBool>,
-    ) -> Result<cpal::Stream> {
-        let device = self.device.clone();
-        let config = self.config.clone();
-        let on_failure = Arc::clone(&self.on_failure);
-        run_in_mta(move || {
-            build_typed_stream_for_format(&device, &config, source, volume, stopped, on_failure)
-        })
-        .with_audio_kind(AudioErrorKind::Device)
+    ) -> Result<OutputStream> {
+        match &self.backend {
+            OutputBackend::Shared { device, config } => {
+                let device = device.clone();
+                let config = *config;
+                let on_failure = Arc::clone(&self.on_failure);
+                run_in_mta(move || {
+                    build_typed_stream_for_format(
+                        &device, &config, source, volume, stopped, on_failure,
+                    )
+                    .map(OutputStream::Shared)
+                })
+                .with_audio_kind(AudioErrorKind::Device)
+            }
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(config) => exclusive::ExclusiveStream::new(
+                config.clone(),
+                source,
+                volume,
+                stopped,
+                Arc::clone(&self.on_failure),
+            )
+            .map(OutputStream::Exclusive)
+            .with_audio_kind(AudioErrorKind::Device),
+        }
+    }
+
+    /// 构建 Auto DJ 混音输出流；混音/EQ 需要 PCM 处理，独占 bit-perfect 模式不支持
+    pub(crate) fn build_mix_stream<S>(
+        &self,
+        source: S,
+        volume: Arc<AtomicU32>,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<OutputStream>
+    where
+        S: OutputSampleSource + Send + 'static,
+    {
+        match &self.backend {
+            OutputBackend::Shared { device, config } => {
+                let device = device.clone();
+                let config = *config;
+                let on_failure = Arc::clone(&self.on_failure);
+                run_in_mta(move || {
+                    build_typed_stream_for_format(
+                        &device, &config, source, volume, stopped, on_failure,
+                    )
+                    .map(OutputStream::Shared)
+                })
+                .with_audio_kind(AudioErrorKind::Device)
+            }
+            #[cfg(target_os = "windows")]
+            OutputBackend::Exclusive(_) => Err(anyhow!(
+                "Auto DJ mixing is unavailable while WASAPI exclusive audio is enabled"
+            )),
+        }
     }
 }
 
 impl Drop for AudioOutput {
     fn drop(&mut self) {
-        debug!(generation = self.generation, "释放音频输出配置");
+        debug!(
+            generation = self.generation,
+            "Releasing audio output configuration"
+        );
     }
 }
 
-/// 常驻 MTA 工作线程，所有 cpal 调用都派给它执行。
-///
-/// cpal 的 `com_initialized()` 会把首次触碰的线程初始化成 STA；cpal 的
-/// `IMMDeviceEnumerator` 又是进程级单例，创建时所处的 apartment 决定它此后能否跨线程
-/// 安全使用。一条永不退出、永不 `CoUninitialize` 的 MTA 线程同时收口这两点，并保证进程
-/// MTA 不会在两次调用之间被拆掉——`AudioOutput` 持有的 `cpal::Device` 里缓存着在该
-/// apartment 里激活的 `IAudioClient`。
 #[cfg(target_os = "windows")]
 mod mta {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -130,7 +322,6 @@ mod mta {
                     .spawn(move || {
                         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                         for job in job_rx {
-                            // cpal 的设备枚举路径上有 unwrap/expect，单个任务 panic 不能带走整条线程
                             let _ = catch_unwind(AssertUnwindSafe(job));
                         }
                     })
@@ -138,10 +329,9 @@ mod mta {
                     .map(|_| job_tx)
             })
             .as_ref()
-            .ok_or_else(|| anyhow!("启动 MTA 线程失败"))
+            .ok_or_else(|| anyhow!("Failed to start the MTA thread"))
     }
 
-    /// 把 `f` 派给 MTA 线程执行并等待结果。调用按到达顺序串行执行
     pub(super) fn run<T: Send + 'static>(
         f: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -150,8 +340,10 @@ mod mta {
             .send(Box::new(move || {
                 let _ = result_tx.send(f());
             }))
-            .map_err(|_| anyhow!("MTA 线程已退出"))?;
-        result_rx.recv().map_err(|_| anyhow!("MTA 线程发生 panic"))?
+            .map_err(|_| anyhow!("The MTA thread has exited"))?;
+        result_rx
+            .recv()
+            .map_err(|_| anyhow!("The MTA thread panicked"))?
     }
 }
 
@@ -163,27 +355,18 @@ fn run_in_mta<T, F: FnOnce() -> Result<T>>(f: F) -> Result<T> {
     f()
 }
 
-/// 设备显示名：cpal 0.18 起 `Device::name()` 并入 `description().name()`。
-/// 可能重复、可被用户改名，只用于展示和旧配置回退匹配
 fn persisted_device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|desc| desc.name().to_owned())
 }
 
-/// 设备稳定 ID：WASAPI 端点 ID / CoreAudio UID / PipeWire node.name，跨重启和改名都稳定
 fn device_id_string(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.to_string())
 }
 
-/// cpal 的 PipeWire 后端会合成「跟随系统默认」的哨兵设备，它们不对应真实节点，
-/// 选择系统默认时由 `open_device(None)` 取用，不应混进给用户挑选的设备列表
 fn is_synthetic_default_device(name: &str) -> bool {
     cfg!(target_os = "linux") && matches!(name, "default_output" | "default_sink")
 }
 
-/// 按选择器查找输出设备，优先按稳定 ID 匹配，失败后回退到显示名。
-///
-/// 回退是为 1.0.0 及更早版本存下的显示名配置准备的：命中后由 JS 侧改写成 ID。
-/// 显示名可能重复，回退路径取首个匹配，因此仅用于迁移，不作为长期身份。
 fn find_device(host: &cpal::Host, selector: &str) -> Option<cpal::Device> {
     if let Ok(parsed) = selector.parse::<cpal::DeviceId>() {
         return host.device_by_id(&parsed);
@@ -193,8 +376,6 @@ fn find_device(host: &cpal::Host, selector: &str) -> Option<cpal::Device> {
         .find(|device| persisted_device_name(device).as_deref() == Some(selector))
 }
 
-/// 枚举所有输出设备，返回 `(id, name, is_default)` 列表
-/// 纯查询，不涉及流状态，调用方任意线程都能用
 pub fn list_output_devices() -> Vec<(String, String, bool)> {
     run_in_mta(|| {
         let host = cpal::default_host();
@@ -227,7 +408,6 @@ pub fn list_output_devices() -> Vec<(String, String, bool)> {
     .unwrap_or_default()
 }
 
-/// 取系统默认输出设备名
 pub fn default_device_name() -> Option<String> {
     run_in_mta(|| {
         let name = cpal::default_host()
@@ -238,7 +418,6 @@ pub fn default_device_name() -> Option<String> {
     .unwrap_or_default()
 }
 
-/// 取系统默认输出设备稳定 ID，供主进程做切换检测（显示名可重复、可被改名）
 pub fn default_device_id() -> Option<String> {
     run_in_mta(|| {
         let id = cpal::default_host()
@@ -249,29 +428,27 @@ pub fn default_device_id() -> Option<String> {
     .unwrap_or_default()
 }
 
-/// 按设备 ID（`None` 为默认设备）解析设备与输出配置。
-/// 设备支持 `requested_sample_rate` 时按该速率打开，否则使用设备默认配置。
-/// 样本格式优先沿用设备默认格式：PipeWire 等后端上报的 supported 列表包含
-/// 全部合成格式（顺序 I8…F64），首个条目不代表设备真实能力，直接采用会导致
-/// 以 i8 打开输出流而严重劣化音质。
 fn open_device_internal(
     device_id: Option<&str>,
     requested_sample_rate: Option<u32>,
 ) -> Result<(cpal::Device, SupportedStreamConfig)> {
     let host = cpal::default_host();
     let device = match device_id {
-        Some(selector) => {
-            find_device(&host, selector).with_context(|| format!("输出设备 '{selector}' 不存在"))?
-        }
+        Some(selector) => find_device(&host, selector)
+            .with_context(|| format!("Output device '{selector}' was not found"))?,
         None => {
-            let default = host.default_output_device().context("没有可用的输出设备")?;
-            let default_id = device_id_string(&default).context("读取默认输出设备 ID 失败")?;
-            find_device(&host, &default_id).context("解析默认输出设备端点失败")?
+            let default = host
+                .default_output_device()
+                .context("No output device is available")?;
+            let default_id = device_id_string(&default)
+                .context("Failed to read the default output device ID")?;
+            find_device(&host, &default_id)
+                .context("Failed to resolve the default output device endpoint")?
         }
     };
     let default_config = device
         .default_output_config()
-        .context("读取输出设备配置失败")?;
+        .context("Failed to read the output device configuration")?;
     #[cfg(target_os = "windows")]
     {
         let _ = requested_sample_rate;
@@ -337,20 +514,22 @@ fn open_device(
     run_in_mta(move || open_device_internal(id_owned.as_deref(), requested_sample_rate))
 }
 
-/// 按样本格式分发到类型化构建
-fn build_typed_stream_for_format(
+fn build_typed_stream_for_format<S>(
     device: &cpal::Device,
     config: &SupportedStreamConfig,
-    source: DecoderSource,
+    source: S,
     volume: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
     on_failure: OutputFailureCallback,
-) -> Result<cpal::Stream> {
+) -> Result<cpal::Stream>
+where
+    S: OutputSampleSource + Send + 'static,
+{
     let sample_format = config.sample_format();
     let config: StreamConfig = config.config();
     macro_rules! build {
         ($sample:ty) => {
-            build_typed_stream::<$sample>(device, config, source, volume, stopped, on_failure)
+            build_typed_stream::<$sample, S>(device, config, source, volume, stopped, on_failure)
         };
     }
     match sample_format {
@@ -365,49 +544,145 @@ fn build_typed_stream_for_format(
         SampleFormat::U64 => build!(u64),
         SampleFormat::F32 => build!(f32),
         SampleFormat::F64 => build!(f64),
-        _ => Err(anyhow!("不支持的输出样本格式: {sample_format}")),
+        _ => Err(anyhow!("Unsupported output sample format: {sample_format}")),
     }
 }
 
-fn build_typed_stream<T>(
+#[cfg(any(target_os = "linux", test))]
+fn format_pipewire_props(sample_rate: u32) -> String {
+    let mut props = serde_json::json!({
+        "application.id": "io.github.thisisteddybear.splayer_next",
+        "application.name": "SPlayer-Next",
+        "application.icon-name": "io.github.thisisteddybear.splayer_next",
+        "media.name": "Playback",
+    });
+    if sample_rate > 0 {
+        props["node.rate"] = format!("1/{sample_rate}").into();
+    }
+    props.to_string()
+}
+
+#[cfg(target_os = "linux")]
+mod pipewire_props {
+    use std::{
+        ffi::OsString,
+        sync::{Mutex, MutexGuard},
+    };
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) struct Guard {
+        original: Option<OsString>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Guard {
+        pub(super) fn set_stream_props(sample_rate: u32) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+            let original = std::env::var_os("PIPEWIRE_PROPS");
+
+            // Under Linux PipeWire, cpal streams do not carry node.rate or stable application metadata.
+            // Injecting node.rate drives hardware DAC clock switching, while application.id and
+            // fixed media.name allow WirePlumber to reliably persist application volume.
+            unsafe {
+                std::env::set_var("PIPEWIRE_PROPS", super::format_pipewire_props(sample_rate));
+            }
+
+            Self {
+                original,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.original.take() {
+                    Some(value) => std::env::set_var("PIPEWIRE_PROPS", value),
+                    None => std::env::remove_var("PIPEWIRE_PROPS"),
+                }
+            }
+        }
+    }
+}
+
+fn build_typed_stream<T, S>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut source: DecoderSource,
+    mut source: S,
     volume: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
     on_failure: OutputFailureCallback,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + Sample + FromSample<f32>,
+    S: OutputSampleSource + Send + 'static,
 {
-    let stream = device.build_output_stream(
-        config,
-        move |data: &mut [T], _| {
-            let gain = f32::from_bits(volume.load(Ordering::Relaxed));
-            if stopped.load(Ordering::Acquire) {
-                data.fill(T::EQUILIBRIUM);
-                return;
-            }
-            for output in data {
-                *output = T::from_sample(source.next().unwrap_or(0.0) * gain);
-            }
-        },
-        move |error| {
-            let err_msg = error.to_string();
-            // 设备失效的两种上报文本：默认设备监听的 "no longer valid"，以及绑定端点被拔出时
-            // GetCurrentPadding 返回 0x88890004 (AUDCLNT_E_DEVICE_INVALIDATED) 的十进制 OS Error。
-            // 均属预期失效，重建即可
-            let invalidated =
-                err_msg.contains("no longer valid") || err_msg.contains("-2004287484");
-            if invalidated {
-                info!("音频输出流因设备切换失效，准备重建");
-            } else {
-                warn!(%error, "音频输出流失败");
-            }
-            on_failure();
-        },
-        None,
-    )?;
+    let channels = usize::from(config.channels);
+    let ramp_frames = (u64::from(config.sample_rate) * GAIN_RAMP_MS / 1000) as usize;
+    let mut gain_smoother = GainSmoother::new(f32::from_bits(volume.load(Ordering::Relaxed)));
+    let mut xruns = 0u64;
+    let stream = {
+        #[cfg(target_os = "linux")]
+        let _props_guard = pipewire_props::Guard::set_stream_props(config.sample_rate);
+
+        device.build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                #[cfg(target_os = "windows")]
+                CPAL_OUTPUT_PRIORITY.with(|_| {});
+
+                if stopped.load(Ordering::Acquire) {
+                    data.fill(T::EQUILIBRIUM);
+                    return;
+                }
+                let previous_buffer_finished = source.is_finished();
+                let target_gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                gain_smoother.set_target(target_gain, ramp_frames);
+                for frame in data.chunks_mut(channels) {
+                    let gain = gain_smoother.next_frame();
+                    for output in frame {
+                        *output = T::from_sample(source.next().unwrap_or(0.0) * gain);
+                    }
+                }
+                if previous_buffer_finished {
+                    source.mark_finished_played();
+                }
+            },
+            move |error| {
+                if matches!(
+                    error.kind(),
+                    cpal::ErrorKind::Xrun
+                        | cpal::ErrorKind::RealtimeDenied
+                        | cpal::ErrorKind::DeviceChanged
+                ) {
+                    if error.kind() == cpal::ErrorKind::Xrun {
+                        xruns += 1;
+                        if xruns.is_power_of_two() {
+                            warn!(xruns, "Audio output underrun; keeping the current stream");
+                        }
+                    } else if error.kind() == cpal::ErrorKind::RealtimeDenied {
+                        warn!(
+                            %error,
+                            "Real-time audio scheduling unavailable; keeping the current stream"
+                        );
+                    }
+                    return;
+                }
+                let err_msg = error.to_string();
+                let invalidated =
+                    err_msg.contains("no longer valid") || err_msg.contains("-2004287484");
+                if invalidated {
+                    info!("Audio output stream became invalid after a device change; rebuilding");
+                } else {
+                    warn!(%error, "Audio output stream failed");
+                }
+                on_failure();
+            },
+            None,
+        )?
+    };
     Ok(stream)
 }
 
@@ -430,13 +705,12 @@ mod tests {
     #[test]
     fn keeps_real_devices_in_the_selectable_list() {
         assert!(!is_synthetic_default_device("Built-in Audio Analog Stereo"));
-        assert!(!is_synthetic_default_device("扬声器 (Realtek(R) Audio)"));
+        assert!(!is_synthetic_default_device("Speakers (Realtek(R) Audio)"));
     }
 
-    /// `find_device` 先按 `DeviceId` 解析、失败才回退显示名，旧配置存的显示名必须落到回退分支
     #[test]
     fn legacy_display_names_do_not_parse_as_device_ids() {
-        assert!("扬声器 (Realtek(R) Audio)"
+        assert!("Speakers (Realtek(R) Audio)"
             .parse::<cpal::DeviceId>()
             .is_err());
         assert!("Built-in Audio Analog Stereo"
@@ -445,5 +719,44 @@ mod tests {
         assert!("AppleHDAEngineOutput:1B,0,1,0:0"
             .parse::<cpal::DeviceId>()
             .is_err());
+    }
+
+    #[test]
+    fn pipewire_props_includes_stable_identity_and_optional_rate() {
+        let props_with_rate = format_pipewire_props(96000);
+        assert!(props_with_rate.contains(r#""node.rate":"1/96000""#));
+        assert!(
+            props_with_rate.contains(r#""application.id":"io.github.thisisteddybear.splayer_next""#)
+        );
+        assert!(props_with_rate.contains(r#""application.name":"SPlayer-Next""#));
+        assert!(
+            props_with_rate
+                .contains(r#""application.icon-name":"io.github.thisisteddybear.splayer_next""#)
+        );
+        assert!(props_with_rate.contains(r#""media.name":"Playback""#));
+
+        let props_without_rate = format_pipewire_props(0);
+        assert!(!props_without_rate.contains("node.rate"));
+        assert!(
+            props_without_rate
+                .contains(r#""application.id":"io.github.thisisteddybear.splayer_next""#)
+        );
+        assert!(props_without_rate.contains(r#""application.name":"SPlayer-Next""#));
+        assert!(
+            props_without_rate
+                .contains(r#""application.icon-name":"io.github.thisisteddybear.splayer_next""#)
+        );
+        assert!(props_without_rate.contains(r#""media.name":"Playback""#));
+    }
+
+    #[test]
+    fn gain_changes_are_ramped_without_overshooting() {
+        let mut smoother = GainSmoother::new(0.0);
+        smoother.set_target(1.0, 5);
+
+        for expected in [0.2, 0.4, 0.6, 0.8, 1.0] {
+            assert!((smoother.next_frame() - expected).abs() < 1e-6);
+        }
+        assert_eq!(smoother.next_frame(), 1.0);
     }
 }

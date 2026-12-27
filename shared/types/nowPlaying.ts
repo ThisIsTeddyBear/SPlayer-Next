@@ -28,6 +28,8 @@ export interface NowPlayingSnapshot {
 /** 主进程 → 窗口：播放位置锚点 */
 export interface NowPlayingPositionSync {
   position: number;
+  /** 主动跳转时跳过插值容差。 */
+  seeked?: boolean;
   playing: boolean;
   /** 完整播放状态，区分 stopped 与 paused */
   state: PlayerState;

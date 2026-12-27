@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import log from "electron-log";
-import { isDev } from "./config";
+import { is } from "@electron-toolkit/utils";
 import { logsDir as logsBaseDir } from "./paths";
+const isDev = is.dev;
 
 /** 日志根目录：开发模式放 dev 子目录，生产模式直接放 logs/ */
 export const logsDir = isDev ? path.join(logsBaseDir, "dev") : logsBaseDir;
@@ -31,6 +32,19 @@ const autoCleanLogs = (dir: string, daysToKeep: number = 30): void => {
 };
 
 /**
+ * 忽略 stdout/stderr 的 EPIPE 写入错误
+ *
+ * Linux 下父终端关闭后标准输出管道断开，console transport 写入会抛未捕获异常
+ */
+const ignorePipeErrors = (): void => {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream?.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    });
+  }
+};
+
+/**
  * 初始化日志系统
  *
  * - 日志文件按日期命名：YYYY-MM-DD.log
@@ -39,6 +53,7 @@ const autoCleanLogs = (dir: string, daysToKeep: number = 30): void => {
  * - console.log/warn/error/info 重绑到 logger
  */
 export const initLogger = (): void => {
+  ignorePipeErrors();
   // 确保日志目录存在
   if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
 
@@ -68,8 +83,8 @@ export const initLogger = (): void => {
   // 自动清理旧日志
   autoCleanLogs(logsDir, isDev ? 7 : 30);
 
-  log.info(`日志系统已初始化 (${isDev ? "development" : "production"})`);
-  log.info(`日志目录: ${logsDir}`);
+  log.info(`Logging initialized (${isDev ? "development" : "production"})`);
+  log.info(`Log directory: ${logsDir}`);
 };
 
 // 分作用域导出

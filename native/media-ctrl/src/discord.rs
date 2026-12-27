@@ -27,7 +27,7 @@ const RECONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 enum Msg {
     Metadata(MetadataPayload),
     PlayState(PlayStateParam),
-    Timeline(TimelineParam),
+    Timeline(Arc<Mutex<Option<TimelineParam>>>),
     Enable,
     Disable,
     Config(DiscordConfig),
@@ -38,9 +38,32 @@ struct DiscordHandle {
     sender: Sender<Msg>,
     thread: thread::JoinHandle<()>,
     shutdown: Arc<AtomicBool>,
+    pending_timeline: Option<Arc<Mutex<Option<TimelineParam>>>>,
 }
 
 static HANDLE: Mutex<Option<DiscordHandle>> = Mutex::new(None);
+
+impl DiscordHandle {
+    fn send(&mut self, msg: Msg) {
+        // 状态和元数据命令分隔前后的进度更新，避免跨歌曲合并。
+        self.pending_timeline = None;
+        let _ = self.sender.send(msg);
+    }
+
+    fn update_timeline(&mut self, timeline: TimelineParam) {
+        if let Some(slot) = &self.pending_timeline {
+            let mut pending = slot.lock().unwrap_or_else(|error| error.into_inner());
+            if pending.is_some() {
+                *pending = Some(timeline);
+                return;
+            }
+        }
+        let slot = Arc::new(Mutex::new(Some(timeline)));
+        if self.sender.send(Msg::Timeline(Arc::clone(&slot))).is_ok() {
+            self.pending_timeline = Some(slot);
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct ActivityData {
@@ -144,8 +167,12 @@ impl Worker {
                     self.dirty = true;
                 }
             }
-            Msg::Timeline(t) => {
-                if let Some(d) = &mut self.data {
+            Msg::Timeline(slot) => {
+                let timeline = slot
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                if let (Some(d), Some(t)) = (&mut self.data, timeline) {
                     d.current_ms = t.current_ms;
                 }
             }
@@ -155,7 +182,7 @@ impl Worker {
 
     fn disconnect(&mut self) {
         if let Some(mut c) = self.client.take() {
-            debug!("断开 Discord IPC 连接");
+            debug!("Disconnecting Discord IPC");
             let _ = c.close();
         }
         self.last_end_ts = None;
@@ -170,7 +197,7 @@ impl Worker {
         let mut client = DiscordIpcClient::new(APP_ID);
         match client.connect() {
             Ok(()) => {
-                info!("Discord IPC 已连接");
+                info!("Discord IPC connected");
                 self.client = Some(client);
                 self.last_end_ts = None;
                 self.next_retry_at = None;
@@ -232,7 +259,10 @@ impl Worker {
             .small_image(ICON_KEY)
             .small_text("SPlayer");
 
-        let buttons = vec![Button::new("SPlayer", "https://github.com/imsyy/SPlayer")];
+        let buttons = vec![Button::new(
+            "SPlayer-Next",
+            "https://github.com/ThisIsTeddyBear/SPlayer-Next",
+        )];
 
         let status_type = match display_mode {
             DiscordDisplayMode::Name => StatusDisplayType::Name,
@@ -240,9 +270,11 @@ impl Worker {
             DiscordDisplayMode::Details => StatusDisplayType::Details,
         };
 
+        let artist_text = data.meta.artist_text();
+
         let mut activity = Activity::new()
             .details(&data.meta.title)
-            .state(&data.meta.artist)
+            .state(&artist_text)
             .activity_type(ActivityType::Listening)
             .assets(assets)
             .buttons(buttons)
@@ -254,7 +286,7 @@ impl Worker {
             PlaybackStatus::Paused => {
                 if !show_paused {
                     if let Err(e) = client.clear_activity() {
-                        debug!(error = %e, "Discord clear_activity 失败，断开重连");
+                        debug!(error = %e, "Discord clear_activity failed; disconnecting and reconnecting");
                         return false;
                     }
                     *last_end = None;
@@ -300,7 +332,7 @@ impl Worker {
 
         if should_send {
             if let Err(e) = client.set_activity(activity) {
-                debug!(error = %e, "Discord set_activity 失败，断开重连");
+                debug!(error = %e, "Discord set_activity failed; disconnecting and reconnecting");
                 return false;
             }
             *dirty = false;
@@ -372,18 +404,18 @@ pub fn init() {
         sender: tx,
         thread,
         shutdown,
+        pending_timeline: None,
     });
-    info!("Discord RPC 后台线程已启动");
+    info!("Discord RPC background thread started");
 }
 
 fn send(msg: Msg) {
-    let sender = HANDLE
+    if let Some(handle) = HANDLE
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .map(|handle| handle.sender.clone());
-    if let Some(sender) = sender {
-        let _ = sender.send(msg);
+        .as_mut()
+    {
+        handle.send(msg);
     }
 }
 
@@ -397,7 +429,7 @@ pub fn shutdown() {
         let _ = handle.sender.send(Msg::Shutdown);
         drop(handle.sender);
         let _ = handle.thread.join();
-        info!("Discord RPC 后台线程已停止");
+        info!("Discord RPC background thread stopped");
     }
 }
 
@@ -417,12 +449,54 @@ pub fn update_play_state(p: PlayStateParam) {
     send(Msg::PlayState(p));
 }
 pub fn update_timeline(p: TimelineParam) {
-    send(Msg::Timeline(p));
+    if let Some(handle) = HANDLE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+    {
+        handle.update_timeline(p);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_timeline_updates_are_coalesced_without_reordering_state() {
+        let (sender, receiver) = mpsc::channel();
+        let mut handle = DiscordHandle {
+            sender,
+            thread: thread::spawn(|| {}),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            pending_timeline: None,
+        };
+        for current in 0..100 {
+            handle.update_timeline(TimelineParam {
+                current_ms: f64::from(current),
+                total_ms: 1_000.0,
+                seeked: None,
+            });
+        }
+        handle.send(Msg::Enable);
+        handle.update_timeline(TimelineParam {
+            current_ms: 200.0,
+            total_ms: 1_000.0,
+            seeked: None,
+        });
+
+        let Msg::Timeline(first) = receiver.try_recv().unwrap() else {
+            panic!("缺少第一段进度更新");
+        };
+        assert_eq!(first.lock().unwrap().take().unwrap().current_ms, 99.0);
+        assert!(matches!(receiver.try_recv(), Ok(Msg::Enable)));
+        let Msg::Timeline(second) = receiver.try_recv().unwrap() else {
+            panic!("缺少第二段进度更新");
+        };
+        assert_eq!(second.lock().unwrap().take().unwrap().current_ms, 200.0);
+        assert!(receiver.try_recv().is_err());
+        handle.thread.join().unwrap();
+    }
 
     #[test]
     fn shutdown_joins_thread_and_allows_restart() {

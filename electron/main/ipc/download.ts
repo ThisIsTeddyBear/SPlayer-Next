@@ -6,7 +6,8 @@
  * 进度/状态由服务通过 broadcast 推送。
  */
 
-import { ipcMain, dialog } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog } from "electron";
 import { store } from "@main/store";
 import { getDownloadDir } from "@main/utils/config";
 import * as downloadManager from "@main/services/downloadManager";
@@ -18,11 +19,11 @@ export const registerDownloadIpc = (): void => {
     downloadManager.enqueueMany(reqs),
   );
   ipcMain.handle("download:retry", (_evt, req: DownloadRequest) => downloadManager.enqueue(req));
-  ipcMain.handle("download:resolution", (_evt, taskId: string, res: DownloadResolution) =>
-    downloadManager.submitResolution(taskId, res),
+  ipcMain.handle("download:resolution", (_evt, resolutionId: string, res: DownloadResolution) =>
+    downloadManager.submitResolution(resolutionId, res),
   );
-  ipcMain.handle("download:resolveFailed", (_evt, taskId: string) =>
-    downloadManager.failResolution(taskId),
+  ipcMain.handle("download:resolveFailed", (_evt, resolutionId: string) =>
+    downloadManager.failResolution(resolutionId),
   );
   ipcMain.handle("download:cancel", (_evt, taskId: string) => downloadManager.cancel(taskId));
   ipcMain.handle("download:remove", (_evt, taskId: string) => downloadManager.remove(taskId));
@@ -36,7 +37,7 @@ export const registerDownloadIpc = (): void => {
   });
   ipcMain.handle("download:pickDir", async () => {
     const result = await dialog.showOpenDialog({
-      title: "选择下载目录",
+      title: "Select download directory",
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {

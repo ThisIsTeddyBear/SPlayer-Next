@@ -1,5 +1,7 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { net, protocol, session } from "electron";
+import { COMPANION_VIDEO_SCHEME } from "@shared/types/companionVideo";
 import { getAppCacheDir } from "./config";
 
 /** cache:// 协议方案名 */
@@ -20,7 +22,7 @@ export const registerCacheScheme = (): void => {
         corsEnabled: true,
         secure: true,
         supportFetchAPI: true,
-        bypassCSP: true,
+        bypassCSP: false,
         stream: true,
       },
     },
@@ -31,9 +33,13 @@ export const registerCacheScheme = (): void => {
         corsEnabled: true,
         secure: true,
         supportFetchAPI: true,
-        bypassCSP: true,
+        bypassCSP: false,
         stream: true,
       },
+    },
+    {
+      scheme: COMPANION_VIDEO_SCHEME,
+      privileges: { standard: true, secure: true, corsEnabled: true, stream: true },
     },
   ]);
 };
@@ -50,7 +56,7 @@ const cacheHandler = (request: Request): Response | Promise<Response> => {
   if (resolved !== root && !resolved.startsWith(rootWithSep)) {
     return new Response(null, { status: 403 });
   }
-  return net.fetch(`file://${resolved.replace(/\\/g, "/")}`);
+  return net.fetch(pathToFileURL(resolved).toString());
 };
 
 /**

@@ -3,7 +3,7 @@ name: Deploy VitePress site to Pages
 
 on:
   push:
-    branches: [dev]
+    branches: [main]
     paths:
       - "docs/**"
       - "package.json"
@@ -36,11 +36,14 @@ jobs:
         with:
           node-version: 24
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
       # 文档构建无需原生模块，跳过 postinstall（electron-rebuild）
       - name: Install dependencies
-        run: pnpm install --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build with VitePress
+        env:
+          DOCS_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: pnpm run docs:build
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4

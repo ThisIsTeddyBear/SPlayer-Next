@@ -17,6 +17,7 @@ export default defineConfig({
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
       "@shared": fileURLToPath(new URL("./shared", import.meta.url)),
+      "@main": fileURLToPath(new URL("./electron/main", import.meta.url)),
       "@windows": fileURLToPath(new URL("./windows", import.meta.url)),
       "@root": fileURLToPath(new URL("./", import.meta.url)),
     },
@@ -29,7 +30,19 @@ export default defineConfig({
   ],
   test: {
     environment: "happy-dom",
-    include: ["src/**/*.spec.ts", "windows/**/*.spec.ts", "docs/**/*.spec.ts"],
+    server: {
+      deps: {
+        // 该包包含省略扩展名的 ESM 导入，需要由 Vite 解析。
+        inline: ["@material/material-color-utilities"],
+      },
+    },
+    include: [
+      "src/**/*.spec.ts",
+      "shared/**/*.spec.ts",
+      "windows/**/*.spec.ts",
+      "docs/**/*.spec.ts",
+      "electron/**/*.spec.ts",
+    ],
     clearMocks: true,
     restoreMocks: true,
   },

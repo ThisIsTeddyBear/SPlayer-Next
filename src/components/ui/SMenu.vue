@@ -126,7 +126,7 @@ const handleSelect = (item: SMenuItem) => {
             :src="item.cover"
             :class="[
               sizeClass.cover,
-              'shrink-0 rounded-md object-cover transition-[width,height] duration-300',
+              'shrink-0 rounded object-cover transition-[width,height] duration-300',
             ]"
           />
           <component

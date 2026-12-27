@@ -4,13 +4,13 @@ use ffmpeg_audio::SourceAudioInfo;
 
 mod cover;
 mod editor;
+mod flac;
 mod folder_cover;
 mod lyrics;
 mod tag_fields;
+mod wav;
 
-pub use cover::{
-    cover_thumb_path, extract_cover_thumbnail, make_thumbnail_jpeg, read_attached_pic,
-};
+pub use cover::{cover_thumb_path, extract_cover_thumbnail, make_thumbnail_jpeg, read_cover_raw};
 pub use editor::{read_tags, write_tags, TagWriteRequest};
 pub use lyrics::{extract_embedded_lyric, find_all_external_lyrics, ExternalLyric};
 
@@ -60,6 +60,7 @@ pub struct Tags {
     pub album: Option<String>,
     pub track: Option<u16>,
     pub comment: Option<String>,
+    pub isrc: Option<String>,
 }
 
 /// 把 ffmpeg_audio 的 SourceAudioInfo 转成内部 StreamInfo
@@ -81,12 +82,16 @@ pub fn extract_tags(dict: &HashMap<String, String>) -> Tags {
     let album = dict_get(dict, "album").map(ToString::to_string);
     let track = dict_get(dict, "track").and_then(|s| s.parse().ok());
     let comment = dict_get(dict, "comment").map(ToString::to_string);
+    let isrc = dict_get(dict, "isrc")
+        .or_else(|| dict_get(dict, "tsrc"))
+        .map(ToString::to_string);
     Tags {
         title,
         artist,
         album,
         track,
         comment,
+        isrc,
     }
 }
 
@@ -108,7 +113,10 @@ pub fn extract_replay_gain(dict: &HashMap<String, String>) -> Option<f32> {
         dict_get(dict, "R128_TRACK_GAIN").or_else(|| dict_get(dict, "R128_ALBUM_GAIN"))
     {
         if let Ok(raw) = val.trim().parse::<f32>() {
-            return Some(raw / 256.0);
+            let db = raw / 256.0;
+            if db.is_finite() {
+                return Some(db);
+            }
         }
     }
 
@@ -118,7 +126,9 @@ pub fn extract_replay_gain(dict: &HashMap<String, String>) -> Option<f32> {
     {
         let cleaned = val.trim().trim_end_matches(" dB").trim_end_matches("dB");
         if let Ok(db) = cleaned.parse::<f32>() {
-            return Some(db);
+            if db.is_finite() {
+                return Some(db);
+            }
         }
     }
 
@@ -127,7 +137,12 @@ pub fn extract_replay_gain(dict: &HashMap<String, String>) -> Option<f32> {
 
 /// 将 dB 增益转换为线性增益因子
 pub fn db_to_linear(db: f32) -> f32 {
-    10.0_f32.powf(db / 20.0)
+    let gain = 10.0_f32.powf(db / 20.0);
+    if gain.is_finite() && gain > 0.0 {
+        gain
+    } else {
+        1.0
+    }
 }
 
 #[cfg(test)]
@@ -161,5 +176,14 @@ mod tests {
     #[test]
     fn decibels_are_converted_to_linear_gain() {
         assert!((db_to_linear(-6.0) - 0.501_187_2).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn non_finite_replay_gain_is_ignored() {
+        let dict = HashMap::from([("replaygain_track_gain".to_string(), "NaN dB".to_string())]);
+
+        assert_eq!(extract_replay_gain(&dict), None);
+        assert_eq!(db_to_linear(f32::INFINITY), 1.0);
+        assert_eq!(db_to_linear(-10_000.0), 1.0);
     }
 }

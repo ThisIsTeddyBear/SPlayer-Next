@@ -15,7 +15,7 @@ const status = useStatusStore();
 const settingsDialog = useSettingsDialog();
 
 /** 歌词偏移步长（ms） */
-const LYRIC_OFFSET_STEP = 500;
+const LYRIC_OFFSET_STEP = 100;
 
 /** 偏移弹层是否打开；打开期间按钮组保持可见 */
 const offsetPopoverOpen = ref(false);
@@ -47,6 +47,20 @@ const offsetInputMs = computed<number>({
 const advanceLyric = (): void => writeOffset(songOffset.value + LYRIC_OFFSET_STEP);
 const delayLyric = (): void => writeOffset(songOffset.value - LYRIC_OFFSET_STEP);
 const resetLyricOffset = (): void => writeOffset(0);
+
+/** 切换歌词校时选择模式 */
+const toggleLyricSyncPick = (): void => {
+  if (!hasLyric.value) return;
+  media.lyricSyncPicking = !media.lyricSyncPicking;
+};
+
+/** 通过 Esc 取消歌词校时选择 */
+const cancelLyricSyncPick = (event: KeyboardEvent): void => {
+  if (event.key === "Escape") media.lyricSyncPicking = false;
+};
+
+onMounted(() => window.addEventListener("keydown", cancelLyricSyncPick));
+onBeforeUnmount(() => window.removeEventListener("keydown", cancelLyricSyncPick));
 </script>
 
 <template>
@@ -71,6 +85,19 @@ const resetLyricOffset = (): void => writeOffset(0);
       <template #icon><IconLucideCopy /></template>
     </SButton>
     <div class="h-px w-6 bg-cover/25 my-1" />
+    <SButton
+      type="cover"
+      variant="ghost"
+      circle
+      :size="40"
+      :disabled="!hasLyric"
+      :class="media.lyricSyncPicking ? 'bg-cover/15 ring-1 ring-cover/50' : ''"
+      :title="media.lyricSyncPicking ? 'Click the lyric being sung now' : 'Sync lyrics to now'"
+      :aria-label="media.lyricSyncPicking ? 'Click the lyric being sung now' : 'Sync lyrics to now'"
+      @click="toggleLyricSyncPick"
+    >
+      <template #icon><IconLucideTimerReset /></template>
+    </SButton>
     <SButton
       type="cover"
       variant="ghost"

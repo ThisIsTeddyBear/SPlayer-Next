@@ -1,26 +1,24 @@
 /**
- * 歌词渲染引擎 — 间奏圆点动画
- *
- * 管理三个圆点的生命周期：入场缩放/淡入 → 呼吸动画 → 退场缩放/淡出。
- * 圆点依次点亮，呈现进度指示效果。
+ * Lyric rendering engine — Interlude dots animation.
+ * Manages the lifecycle of the three interlude dots: entrance scaling/fade-in, breathing animation, exit scaling/fade-out.
+ * Dots light up sequentially to indicate progress.
  */
 
 import { clamp, easeInOutBack, easeOutExpo } from "../utils/math";
 import type { LyricLine } from "@shared/types/lyrics";
 
-/** 间奏检测结果：[起始时间, 结束时间, 前一行索引, 下一行是否为对唱] */
+/** Interlude detection result: [startTime, endTime, prevLineIndex, isNextDuet] */
 export type InterludeInfo = [number, number, number, boolean];
 
 /**
- * 检测当前时间点是否处于间奏段
+ * Detect whether current playback time is within an interlude.
+ * Searches for interlude gaps within one line before and after the active line.
  *
- * 在当前激活行的前后各一行范围内搜索间奏间隙。
- *
- * @param currentTime - 当前播放时间（毫秒）
- * @param activeLineIndex - 当前激活行索引
- * @param lines - 歌词行数组
- * @param minInterludeGap - 触发间奏的最小间隔时长（毫秒）
- * @returns 间奏信息或 undefined
+ * @param currentTime - Current playback time in milliseconds
+ * @param activeLineIndex - Currently active line index
+ * @param lines - Array of lyric lines
+ * @param minInterludeGap - Minimum gap duration in milliseconds to trigger interlude
+ * @returns Interlude info or undefined
  */
 export const detectInterlude = (
   currentTime: number,
@@ -47,39 +45,39 @@ export const detectInterlude = (
   );
 };
 
-/** 间奏圆点渲染器的状态 */
+/** State of the interlude dots renderer */
 export interface InterludeState {
-  /** 间奏是否激活 */
+  /** Whether the interlude is active */
   isActive: boolean;
-  /** 间奏起始时间（毫秒） */
+  /** Interlude start time in milliseconds */
   startTime: number;
-  /** 间奏结束时间（毫秒） */
+  /** Interlude end time in milliseconds */
   endTime: number;
-  /** 圆点 X 坐标 */
+  /** Dot X coordinate */
   x: number;
-  /** 圆点 Y 坐标 */
+  /** Dot Y coordinate */
   y: number;
-  /** 圆点是否靠右对齐（对唱行前的间奏） */
+  /** Whether dots are right-aligned (for interlude before duet line) */
   alignRight: boolean;
-  /** 圆点锚定的下一歌词行索引 */
+  /** Anchored next lyric line index */
   anchorIndex: number;
-  /** 圆点相对锚定行的 Y 偏移 */
+  /** Dot vertical offset relative to anchor line */
   anchorOffset: number;
 }
 
-/** 间奏圆点渲染器的样式缓存 */
+/** Style cache for interlude dots renderer */
 export interface InterludeCache {
-  /** 上次写入的容器样式 */
+  /** Last written container style string */
   containerStyle: string;
-  /** 上次写入的各圆点透明度 */
+  /** Last written dot opacities */
   dotOpacities: [string, string, string];
 }
 
 /**
- * 创建间奏圆点 DOM 结构
+ * Create interlude dots DOM structure.
  *
- * @param parentElement - 父容器
- * @returns [圆点容器, 三个圆点元素]
+ * @param parentElement - Parent container element
+ * @returns [Container element, tuple of 3 dot elements]
  */
 export const createInterludeDots = (
   parentElement: HTMLElement,
@@ -95,16 +93,15 @@ export const createInterludeDots = (
 };
 
 /**
- * 渲染间奏圆点动画
+ * Render interlude dots animation.
+ * Covers entrance (scale + fade-in), breathing (sine wave scale), and exit (rebound scale + fade-out).
  *
- * 包含入场（缩放 + 淡入）、呼吸（正弦波缩放）和退场（回弹缩放 + 淡出）三个阶段
- *
- * @param currentTime - 当前播放时间（毫秒）
- * @param state - 间奏状态
- * @param dotsContainer - 圆点容器元素
- * @param dotElements - 三个圆点元素
- * @param cache - 样式缓存（避免冗余 DOM 写入）
- * @param breatheCycleTarget - 呼吸动画目标周期（毫秒）
+ * @param currentTime - Current playback time in milliseconds
+ * @param state - Current interlude state
+ * @param dotsContainer - Dots container element
+ * @param dotElements - Three dot elements
+ * @param cache - Style cache to prevent redundant DOM writes
+ * @param breatheCycleTarget - Target breathing animation cycle in milliseconds
  */
 export const renderInterludeDots = (
   currentTime: number,
@@ -133,30 +130,28 @@ export const renderInterludeDots = (
     return;
   }
 
-  // 呼吸动画周期
   const breatheCycle = totalDuration / Math.ceil(totalDuration / breatheCycleTarget);
 
   let scale = 1;
   let opacity = 1;
 
-  // 呼吸缩放（正弦波微调）
+  // Breathing scale (subtle sine wave)
   scale *= Math.sin(1.5 * Math.PI - (elapsed / breatheCycle) * 2) / 20 + 1;
 
-  // 入场缩放（指数缓出）
+  // Entrance scale (exponential ease-out)
   if (elapsed < 2000) scale *= easeOutExpo(elapsed / 2000);
 
-  // 入场淡入
+  // Entrance fade-in
   if (elapsed < 500) opacity = 0;
   else if (elapsed < 1000) opacity *= (elapsed - 500) / 500;
 
-  // 退场动画
+  // Exit animation
   const remaining = totalDuration - elapsed;
   if (remaining < 750) scale *= 1 - easeInOutBack((750 - remaining) / 750 / 2);
   if (remaining < 375) opacity *= clamp(0, remaining / 375, 1);
 
   scale = Math.max(0, scale);
 
-  // 容器 transform
   const origin = state.alignRight ? "right center" : "left center";
   const transformStr = `translate(${state.x.toFixed(1)}px,${state.y.toFixed(1)}px) scale(${scale.toFixed(4)})`;
   const styleKey = transformStr + origin;
@@ -167,31 +162,15 @@ export const renderInterludeDots = (
     dotsContainer.style.transformOrigin = origin;
   }
 
-  // 各圆点透明度
+  // Individual dot opacities without per-frame array allocations
   const activeDuration = Math.max(0, totalDuration - 750);
-  const newOpacities: [string, string, string] = [
-    String(clamp(0, opacity * clamp(0.25, ((elapsed * 3) / activeDuration) * 0.75, 1), 1)),
-    String(
-      clamp(
-        0,
-        opacity * clamp(0.25, (((elapsed - activeDuration / 3) * 3) / activeDuration) * 0.75, 1),
-        1,
-      ),
-    ),
-    String(
-      clamp(
-        0,
-        opacity *
-          clamp(0.25, (((elapsed - (activeDuration / 3) * 2) * 3) / activeDuration) * 0.75, 1),
-        1,
-      ),
-    ),
-  ];
-
   for (let i = 0; i < 3; i++) {
-    if (cache.dotOpacities[i] !== newOpacities[i]) {
-      cache.dotOpacities[i] = newOpacities[i];
-      dotElements[i].style.opacity = newOpacities[i];
+    const segElapsed = elapsed - (activeDuration / 3) * i;
+    const segOpacity = clamp(0.25, ((segElapsed * 3) / activeDuration) * 0.75, 1);
+    const newOpacity = String(clamp(0, opacity * segOpacity, 1));
+    if (cache.dotOpacities[i] !== newOpacity) {
+      cache.dotOpacities[i] = newOpacity;
+      dotElements[i].style.opacity = newOpacity;
     }
   }
 };

@@ -1,5 +1,38 @@
 import type { Track } from "./player";
 
+export type MetadataProvider = "apple" | "spotify" | "netease";
+
+export interface MetadataSearchQuery {
+  provider: MetadataProvider;
+  title: string;
+  artist: string;
+}
+
+export interface MetadataCandidate {
+  provider: MetadataProvider;
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  albumArtist?: string;
+  year?: number;
+  durationMs?: number;
+  coverUrl?: string;
+}
+
+export interface MetadataCandidateDetail {
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumArtist?: string;
+  genre?: string;
+  year?: number;
+  trackNumber?: number;
+  discNumber?: number;
+  coverUrl?: string;
+  lyrics?: string;
+}
+
 /** 本地文件可编辑标签 */
 export interface TrackTags {
   title?: string;

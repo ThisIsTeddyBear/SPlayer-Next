@@ -62,9 +62,8 @@
       }
     },
     "preferences": {
-      "title": "Language & Theme",
-      "subtitle": "Pick your interface language and theme. You can fine-tune everything later in Settings.",
-      "languageLabel": "Interface Language",
+      "title": "Theme Preferences",
+      "subtitle": "Pick a theme and accent color. You can fine-tune everything later in Settings.",
       "modeLabel": "Theme Mode",
       "colorLabel": "Accent Color"
     },
@@ -98,6 +97,7 @@
     "confirm": "Confirm",
     "cancel": "Cancel",
     "close": "Close",
+    "clear": "Clear",
     "configure": "Configure",
     "more": "More",
     "save": "Save",
@@ -121,6 +121,7 @@
     "copied": "Copied",
     "copyFailed": "Copy failed",
     "playAll": "Play All",
+    "shufflePlay": "Shuffle play",
     "totalSongs": "{count} songs",
     "totalAlbums": "{count} albums",
     "totalArtists": "{count} artists",
@@ -153,6 +154,75 @@
       "soft": "Soft",
       "custom": "Custom"
     }
+  },
+  "autoDj": {
+    "title": "Auto DJ",
+    "enable": "Enable Auto DJ",
+    "energyDirection": "Energy progression",
+    "rise": "Build up",
+    "fall": "Wind down",
+    "energy": "Energy",
+    "compatibility": "Match",
+    "mixNow": "Mix now",
+    "mixShort": "Mix",
+    "resumeToMix": "Resume playback to mix",
+    "ready": "{count} of {total} analyzed",
+    "lock": "Lock next track",
+    "unlock": "Unlock",
+    "search": "Search the queue by title or artist",
+    "choose": "Choose a track",
+    "noResults": "No matching tracks",
+    "session": "Session history",
+    "currentSet": "Current session · last 500 tracks",
+    "saveSet": "Save set on this device",
+    "saved": "Set saved",
+    "playSet": "Play as new queue",
+    "deleteSet": "Delete saved set",
+    "confirmDelete": "Confirm deletion",
+    "archiveError": "Could not access saved sets",
+    "enableTip": "Analyze audio and mix the next track automatically with beat and key matching",
+    "mode": "Mixing mode",
+    "trackLength": "Track length",
+    "lengths": {
+      "full": "Full Track",
+      "smart": "Smart Cut",
+      "quick": "Quick Mix"
+    },
+    "lengthTips": {
+      "full": "Let each song play through to its outro.",
+      "smart": "Look for a clean exit after a chorus or during a vocal break around mid-song.",
+      "quick": "Play shorter sections and bring in the next hook sooner."
+    },
+    "cuePreview": "Mix at {exit} · Next track starts at {entry}",
+    "modes": {
+      "smart": "Smart Mix",
+      "party": "Party",
+      "chill": "Chill",
+      "energy": "Energy Build-up",
+      "discovery": "Discovery"
+    },
+    "transitionBars": "Transition length",
+    "auto": "Auto",
+    "bars": "{n} bars",
+    "beatMatching": "Beat matching",
+    "beatMatchingTip": "Sync beats, downbeats and phrases with pitch preserved (max ±5% tempo)",
+    "harmonicMixing": "Harmonic mixing",
+    "harmonicMixingTip": "Prefer Camelot-compatible transitions (same key, adjacent or relative key)",
+    "upcoming": "Up next",
+    "mixing": "Mixing",
+    "preparing": "Preparing next track",
+    "armed": "Ready to mix",
+    "idle": "Waiting for current track",
+    "bpm": "BPM",
+    "key": "Key",
+    "noAnalysis": "No analysis available",
+    "transitionKind": {
+      "beatmatched": "Beat-matched mix",
+      "crossfade": "Crossfade",
+      "gapless": "Gapless",
+      "normal": "Standard playback"
+    },
+    "error": "Auto DJ failed: {message}"
   },
   "speed": {
     "title": "Playback Speed",
@@ -233,35 +303,39 @@
     "title": "Music Recognition",
     "entry": "Recognize",
     "description": "Identify the music currently playing",
-    "start": "Start Recognition",
-    "sourceLabel": "Audio source",
-    "hint": {
-      "system": "We will capture a short audio sample from your system to identify the music",
-      "microphone": "Move closer to the source and keep the room quiet for better results"
+    "start": "Identify with Shazam",
+    "hint": "We’ll listen to the audio playing on your device.",
+    "listeningTitle": "Listening…",
+    "listeningDescription": "Keep the music playing while we identify it.",
+    "services": {
+      "appleMusic": "Open in Apple Music",
+      "spotify": "Open in Spotify",
+      "youtubeMusic": "Open in YouTube Music"
     },
-    "source": {
-      "system": "System Audio",
-      "microphone": "Microphone"
-    },
-    "phase": {
-      "capturing": "Listening…",
-      "fingerprinting": "Generating fingerprint…",
-      "matching": "Matching library…"
-    },
-    "empty": "No song identified, move closer to the sound source and retry",
+    "empty": "No song identified from system audio, please try again",
     "retry": "Try Again",
     "cancel": "Cancel",
     "play": "Play",
     "unavailable": "Music recognition is not supported on this device",
     "searching": "Search this song",
+    "history": {
+      "title": "Recognition History",
+      "count": "{count} song | {count} songs",
+      "empty": "No identified songs yet",
+      "remove": "Remove from recognition history",
+      "clear": "Clear history",
+      "clearConfirmTitle": "Clear recognition history",
+      "clearConfirmContent": "Clear all identified songs? This cannot be undone.",
+      "loadFailed": "Could not load recognition history",
+      "updateFailed": "Could not update recognition history"
+    },
     "error": {
       "unsupported": "System audio capture is not supported on this platform",
-      "no-device": "No audio input device found",
-      "permission-denied": "Microphone permission denied, please grant access in system settings",
+      "no-device": "No system audio device found",
+      "permission-denied": "System audio capture permission denied",
       "capture-failed": "Audio capture failed",
-      "silent-input": "No sound detected, please check audio output",
       "network": "Matching service unavailable, please try again later",
-      "afp-unavailable": "Audio fingerprint library unavailable",
+      "signature-unavailable": "Shazam signature library unavailable",
       "unknown": "Recognition failed, please try again"
     }
   },
@@ -275,12 +349,10 @@
       "evening": "Good evening"
     },
     "stats": {
-      "weekDuration": "This week",
-      "newFavorites": "New favorites",
-      "listenStreak": "Streak",
-      "unitHour": "h",
-      "unitSong": "songs",
-      "unitDay": "days"
+      "activity": "Listening activity",
+      "weekSummary": "{duration} this week",
+      "view": "Listening stats",
+      "open": "View listening statistics"
     },
     "duration": {
       "hm": "{hours} h {minutes} min",
@@ -288,15 +360,15 @@
       "minutes": "{minutes} min"
     },
     "subtitle": {
-      "plain1": "May good music keep you company today",
-      "plain2": "Put on your headphones and let the world quiet down",
-      "plain3": "Music's ready — pick a track to start",
+      "plain1": "Find your next favorite.",
+      "plain2": "Put on your headphones. Make yourself at home.",
+      "plain3": "What sounds good today?",
       "streak": "You've listened {days} days straight, keep it up",
       "weekListened": "You've listened for {duration} this week",
       "weekMore": "That's {duration} more than last week",
       "weekLess": "That's {duration} less than last week",
       "favorites": "You added {count} new favorites this week",
-      "recent": "What to play today? Pick up your {count} recently played"
+      "recent": "Pick up where you left off, or find something new."
     },
     "quickActions": {
       "luck": {
@@ -323,7 +395,8 @@
       "continueTitle": "Continue Listening",
       "continueSubtitle": "{count} tracks you recently played",
       "empty": "No play history yet — go listen to something",
-      "playCount": "Played {count} time | Played {count} times"
+      "playCount": "Played {count} time | Played {count} times",
+      "loadFailed": "Could not load your listening history"
     },
     "recommend": {
       "title": "Made For You",
@@ -344,25 +417,49 @@
       "subtitle": "Freshly released albums"
     },
     "hero": {
-      "play": "Play now",
-      "addQueue": "Add to queue",
+      "play": "Play Mix",
+      "trackCount": "{count} song | {count} songs",
+      "addQueue": "Add {count} song to the queue | Add {count} songs to the queue",
       "empty": "No playable tracks",
       "added": "Added {count} tracks to the queue",
       "daily": {
         "tag": "Daily Mix",
-        "title": "Start with “{song}”",
-        "subtitle": "Picked for your taste · {count} tracks"
+        "title": "Your daily mix",
+        "subtitle": "A fresh selection of your daily recommendations."
       },
       "local": {
-        "tag": "Local",
-        "title": "Randomly landed on “{song}”",
-        "subtitle": "Random picks from your library · {count} tracks"
+        "tag": "Library Mix",
+        "title": "Rediscover your library",
+        "subtitle": "Familiar favorites. A few forgotten gems. A fresh shuffle."
       },
       "liked": {
         "tag": "Favorites",
-        "title": "Revisit your favorites~",
-        "subtitle": "All your liked music · {count} tracks"
-      }
+        "title": "Favorites for today",
+        "subtitle": "The songs you love, together in one mix."
+      },
+      "refresh": "Find another mix",
+      "surprise": "Surprise me",
+      "loadFailed": "Could not load your music",
+      "retryDescription": "Try again to find something to play.",
+      "emptyTitle": "Your music starts here",
+      "emptyDescription": "Add songs to your library and discover a fresh mix of your collection.",
+      "openLibrary": "Open library"
+    },
+    "playTrack": "Play {title}",
+    "pauseTrack": "Pause {title}",
+    "nowPlaying": "Now playing",
+    "currentTrack": "Current track",
+    "spotlight": {
+      "title": "Album Spotlight",
+      "trackCount": "1 track | {count} tracks",
+      "play": "Play Album",
+      "playFailed": "Could not play this album."
+    },
+    "recognition": {
+      "title": "Recently identified",
+      "subtitle": "Songs you discovered with music recognition",
+      "viewHistory": "View history",
+      "openTrack": "View details for {title}"
     }
   },
   "login": {
@@ -399,8 +496,7 @@
     "tabs": {
       "songs": "Songs",
       "albums": "Albums",
-      "artists": "Artists",
-      "playlists": "Playlists"
+      "artists": "Artists"
     }
   },
   "streaming": {
@@ -461,6 +557,13 @@
     }
   },
   "player": {
+    "allTracksFiltered": "Every queued song matches your skip rules. Change the rules or choose another queue.",
+    "play": "Play",
+    "pause": "Pause",
+    "seek": "Playback position",
+    "volume": "Volume",
+    "dislike": "Dislike this track",
+    "exitHeartMode": "Exit Heart Mode",
     "prev": "Previous",
     "next": "Next",
     "heartMode": {
@@ -486,6 +589,17 @@
       "hint": "Positive values advance lyrics, in milliseconds"
     },
     "lyricCredit": "Lyrics by",
+    "noLyrics": "No lyrics available",
+    "companionVideo": {
+      "toggle": "Companion video",
+      "timeline": "Bright sections have synced video. Dimmer sections extend video between or near matches.",
+      "noMatch": "No matching video sections of at least {seconds} seconds were found.",
+      "playFailed": "Could not play this companion video.",
+      "resync": "Re-sync video",
+      "resynced": "Video sync updated.",
+      "resyncFailed": "Could not refresh video sync."
+    },
+    "bitPerfectActive": "Bit-perfect active",
     "copyLyric": {
       "title": "Copy Lyrics",
       "contentLabel": "Content to copy",
@@ -547,7 +661,7 @@
       "copyPath": "Copy File Path",
       "editTags": "Edit Metadata",
       "download": "Download Song",
-      "deleteFile": "Delete File",
+      "deleteFile": "Move File to Trash",
       "searchSame": "Search by Name",
       "more": "More",
       "copyTitle": "Copy Title",
@@ -565,9 +679,10 @@
     "delete": {
       "removeConfirmOne": "Remove \"{title}\" from {type}?",
       "removeConfirm": "Remove {count} songs from {type}?",
-      "fileTitle": "Delete File",
-      "fileConfirmOne": "Permanently delete \"{title}\" from disk? This cannot be undone",
-      "fileConfirm": "Permanently delete {count} files from disk? This cannot be undone"
+      "fileTitle": "Move to Trash",
+      "fileFailed": "Could not move {count} selected tracks to the trash. They remain in your library.",
+      "fileConfirmOne": "Move \"{title}\" to the system trash? You can restore the file there, then rescan the library.",
+      "fileConfirm": "Move {count} files to the system trash? You can restore the files there, then rescan the library."
     },
     "toast": {
       "addedToNext": "Added to play next"
@@ -575,6 +690,27 @@
   },
   "quality": {
     "details": "Audio Quality",
+    "unknown": "Unknown",
+    "outputInfo": "Audio Output Info",
+    "noOutput": "No audio stream is open",
+    "loadFailed": "Could not load audio output information",
+    "refresh": "Refresh",
+    "device": "Output Device",
+    "mode": "Output Mode",
+    "exclusive": "WASAPI Exclusive",
+    "shared": "Shared",
+    "source": "Source Audio",
+    "output": "Output Stream",
+    "format": "Sample Format",
+    "resampling": "Resampling",
+    "bitPerfect": "Bit Perfect",
+    "processing": "Audio Processing",
+    "equalizer": "Equalizer",
+    "tempo": "Speed or Pitch",
+    "normalization": "Loudness Normalization",
+    "limiter": "Limiter",
+    "active": "Active",
+    "inactive": "Off",
     "codec": "Codec",
     "sampleRate": "Sample Rate",
     "bitDepth": "Bit Depth",
@@ -665,7 +801,9 @@
     "deleteFile": "Delete file",
     "deleteConfirmTitle": "Delete downloaded file",
     "deleteConfirmContent": "This permanently deletes the song file from disk and cannot be undone. Delete it?",
-    "tagWarning": "Failed to write tags; file saved",
+    "clearFailed": "Could not clear the download history. Please try again.",
+    "tagWarning": "Audio saved, but lyrics, artwork or tags could not be saved",
+    "deleteFailed": "The file could not be deleted. Close any app using it and try again; its record has been kept.",
     "resolveFailed": "Cannot download: {title}",
     "alreadyQueued": "Already in the download queue",
     "alreadyDownloaded": "Already downloaded",
@@ -716,6 +854,8 @@
     "nestedHint": "Folder is nested with an existing one; skipped"
   },
   "settings": {
+    "persistenceFailed": "Settings could not be saved. Check storage access or restore a settings backup.",
+    "storageOperationFailed": "The operation could not be completed. Your remaining data has been kept; check storage access and try again.",
     "title": "Settings",
     "subtitle": "Tailor your experience",
     "search": "Search settings...",
@@ -745,7 +885,6 @@
       "community": "Community",
       "update": "Update",
       "language": "Language",
-      "playback": "Player",
       "playControl": "Playback Control",
       "audioSource": "Audio Source",
       "scrobble": "Scrobble",
@@ -764,6 +903,8 @@
       "appearanceStyle": "Appearance Style",
       "layout": "Layout",
       "font": "Fonts",
+      "playerBar": "Player Bar",
+      "nowPlaying": "Now Playing",
       "media": "Media Controls",
       "device": "Output Device",
       "hotkeys": "Hotkeys",
@@ -794,7 +935,7 @@
       "checking": "Checking",
       "newVersion": "Update Available",
       "openLogs": "Open Logs",
-      "officialSite": "Official Site",
+      "documentation": "Documentation",
       "showMore": "More Contributors",
       "collapse": "Collapse",
       "commit": "Commit",
@@ -809,9 +950,22 @@
       "label": "Auto Play",
       "description": "Automatically start playback after loading a track"
     },
-    "fuckDjMode": {
-      "label": "Fuck DJ Mode",
-      "description": "Auto skip songs with DJ, TikTok, 0.9, 0.8, viral, car, hot, slow rock in the title"
+    "skipKeywordsSongs": {
+      "label": "Skip Songs by Keywords",
+      "description": "Automatically skip tracks when title or artist matches specified keywords",
+      "button": "Manage",
+      "enable": "Enable Skip by Keywords",
+      "enableDesc": "Automatically skip to the next track when keywords match"
+    },
+    "skipKeywordsRules": {
+      "label": "Keyword List",
+      "description": "Customize song keywords to skip",
+      "hint": "Tracks containing these keywords in the title or artist will be skipped",
+      "placeholder": "Enter keyword",
+      "add": "Add",
+      "clear": "Clear list",
+      "empty": "No keywords configured",
+      "duplicate": "Keyword already exists"
     },
     "uncensorProfanity": {
       "label": "Fuck ** Mode",
@@ -832,6 +986,12 @@
     "rememberLastTrack": {
       "label": "Remember Progress",
       "description": "Restore playback position on startup"
+    },
+    "searchPlayBehavior": {
+      "label": "Search Playback Behavior",
+      "description": "Playback strategy when double-clicking a track on the search page",
+      "current": "Play Current Track Only",
+      "all": "Play All Results"
     },
     "showLyricInBar": {
       "label": "Show Lyric While Playing",
@@ -859,9 +1019,9 @@
       "switchTitle": "Switch Quality",
       "switchHint": "Subject to your account permissions",
       "unsupportedHint": "Quality switching is not supported for this track",
-      "lq": "Standard (LQ)",
-      "sq": "Higher (SQ)",
-      "hq": "Extreme (HQ)",
+      "lq": "Low Quality (LQ)",
+      "sq": "Standard Quality (SQ)",
+      "hq": "High Quality (HQ)",
       "lossless": "Lossless",
       "hi-res": "Hi-Res"
     },
@@ -878,9 +1038,18 @@
       "description": "Select audio output device",
       "default": "System Default"
     },
+    "rememberDeviceVolume": {
+      "label": "Remember Device Volume",
+      "description": "Independently save and restore volume for each audio output device"
+    },
     "pauseOnDeviceSwitch": {
       "label": "Pause on Device Switch",
       "description": "Pause playback when switching the output device, e.g. when a Bluetooth device disconnects"
+    },
+    "exclusiveAudio": {
+      "label": "Bit-Perfect Exclusive Audio",
+      "description": "Play 16-bit and 24-bit PCM tracks through WASAPI exclusive mode only when the device exactly supports the track's sample rate, channels, and bit depth. Volume, equalizer, loudness normalization, fades, and speed or pitch changes are disabled while active. Windows only.",
+      "confirm": "This takes exclusive control of the selected audio device while SPlayer has a track open. Bit-perfect playback will not start if the device cannot use the track's exact format. Other apps may not be able to use the device until the track is closed or this setting is turned off."
     },
     "timeFormat": {
       "label": "Time Display Format",
@@ -1105,10 +1274,6 @@
     "amllTryAdvanceStartTime": {
       "label": "Advance Animation Start Time",
       "description": "Advance lyric entry animation (up to 1s) for smoother transitions"
-    },
-    "amllConvertExcessiveBackgroundLines": {
-      "label": "Convert Excessive Background Lines",
-      "description": "Convert consecutive multi-line background vocals into a single-line background vocal attached to the main line"
     },
     "amllSyncMainAndBackgroundLines": {
       "label": "Sync Background Lines Timing",
@@ -1438,7 +1603,22 @@
       "description": "Background type of the full-screen player",
       "blur": "Blur",
       "solid": "Solid",
+      "dynamic": "Dynamic",
       "animation": "Fluid"
+    },
+    "playerBgRenderer": {
+      "label": "Render Engine",
+      "description": "Select the rendering engine for the fluid animation background",
+      "mesh": "Mesh Gradient Renderer",
+      "isolation": "Isolation Renderer",
+      "pixi": "PixiJS Renderer"
+    },
+    "dynamicBackgroundPreset": {
+      "label": "Dynamic Style",
+      "description": "Curated motion and readability profile for the Dynamic background",
+      "balanced": "Balanced",
+      "immersive": "Immersive",
+      "focus": "Focus"
     },
     "playerBgFlowSpeed": {
       "label": "Flow Speed",
@@ -1466,6 +1646,10 @@
       "default": "Default",
       "fullscreen": "Fullscreen"
     },
+    "coverLyricRatio": {
+      "label": "Cover/Lyrics Ratio",
+      "description": "Width ratio between cover and lyric areas in Now Playing"
+    },
     "themeMode": {
       "label": "Theme Mode",
       "description": "Application color theme",
@@ -1481,13 +1665,13 @@
       "cover": "From Cover / Background",
       "solid": "No Theme Color"
     },
+    "songTheme": {
+      "label": "Follow Playing Song",
+      "description": "Use a soft artwork gradient and matching accents across the app. Turn off to restore your saved theme."
+    },
     "customColor": {
       "label": "Custom Theme Color",
       "description": "Primary color used by the custom source"
-    },
-    "globalTint": {
-      "label": "Global Tint",
-      "description": "Apply theme color tint to the entire interface"
     },
     "appearanceStyle": {
       "label": "Appearance Style",
@@ -1553,10 +1737,6 @@
       "confirmResetTitle": "Reset to defaults?",
       "confirmResetDesc": "Groups, names, order and visibility will be reset to defaults!",
       "featureDisabled": "Feature disabled"
-    },
-    "showStatsInSidebar": {
-      "label": "Show Play Stats Entry",
-      "description": "Show the play statistics page entry in the sidebar"
     },
     "showQualitySwitch": {
       "label": "Show Quick Quality Switch",
@@ -1681,10 +1861,11 @@
     },
     "updateChannel": {
       "label": "Update Channel",
-      "description": "Choose Stable, Beta preview, or Alpha experimental updates",
+      "description": "Choose between Stable, Beta preview, Alpha internal, or Nightly updates",
       "stable": "Stable",
       "beta": "Beta Preview",
-      "alpha": "Alpha Experimental"
+      "alpha": "Alpha Experimental",
+      "nightly": "Nightly Build"
     },
     "checkUpdate": {
       "label": "Check for Updates",
@@ -1770,6 +1951,11 @@
       "description": "TCP port for the external API (1024–65535)"
     },
     "externalApi": {
+      "copyAddress": "Copy server address",
+      "copyKey": "Copy access token",
+      "rotateKey": "Revoke and replace token",
+      "keyRotated": "Token replaced. Reconnect clients using the new token.",
+      "authHint": "All clients need an access token. Replacing it disconnects existing clients. LAN traffic is unencrypted; use only trusted networks.",
       "restart": "Restart server",
       "restarted": "Server restarted",
       "portInUse": "Port {port} is already in use, pick another",
@@ -1873,16 +2059,16 @@
       "label": "Reset Settings",
       "description": "Restore all settings to defaults. Playlists and local library are not affected.",
       "button": "Reset",
-      "confirmTitle": "Reset settings?",
-      "confirmDesc": "All settings will be restored to their defaults. This cannot be undone.",
+      "confirmTitle": "Reset settings and relaunch?",
+      "confirmDesc": "All settings will be restored to their defaults and the app will relaunch. This cannot be undone.",
       "done": "Settings have been reset"
     },
     "resetAll": {
       "label": "Clear All Data",
-      "description": "Wipe all playlists, sign-in state and caches, then reset settings",
+      "description": "Clear library records, playlists, history, sign-ins and caches, reset settings, then relaunch",
       "button": "Clear",
       "confirmTitle": "Clear all data?",
-      "confirmDesc": "All playlists, sign-in state and caches will be wiped and settings reset. This cannot be undone.",
+      "confirmDesc": "Library records, playlists, history, sign-ins and caches will be cleared, settings reset, and the app relaunched. Music files and installed plugins are kept. This cannot be undone.",
       "done": "All data has been cleared"
     },
     "plugins": {
@@ -1960,7 +2146,10 @@
       "grant": {
         "network": { "label": "Network", "desc": "Can make network requests" },
         "control": { "label": "Control", "desc": "Can control the player" },
-        "ui": { "label": "Interface", "desc": "Can extend or modify the app interface" }
+        "ui": {
+          "label": "Interface",
+          "desc": "Can extend or modify the app interface"
+        }
       }
     },
     "pluginManager": {
@@ -1974,6 +2163,8 @@
     "localLyricRepoDir": {
       "label": "Library Folder",
       "description": "Choose a folder containing TTML lyrics; the app searches it by metadata",
+      "refresh": "Refresh lyric library",
+      "refreshed": "Lyric library refreshed",
       "choose": "Choose",
       "clear": "Clear",
       "unset": "Not set"
@@ -2012,7 +2203,9 @@
       "songs": "Song Files",
       "lyric": "Lyric Content Cache",
       "lyricTTML": "TTML Lyric Cache",
-      "lyricMatch": "Lyric Match Cache"
+      "lyricMatch": "Lyric Match Cache",
+      "lyricRomanization": "Romanized Lyric Cache",
+      "companionVideoSync": "Video Sync Cache"
     },
     "enableSongCache": {
       "label": "Song Cache",
@@ -2212,6 +2405,7 @@
     "deviceHint": "No audio output device detected. Please connect headphones or speakers and try again.",
     "DEVICE_NOT_FOUND": "No audio output device found",
     "DEVICE_INIT_FAILED": "Failed to initialize audio device",
+    "EXCLUSIVE_AUDIO_UNAVAILABLE": "Exclusive audio could not be enabled. Close other apps using the device or choose a device that supports this track's native format.",
     "FILE_NOT_FOUND": "File not found or inaccessible",
     "FILE_NO_AUDIO_STREAM": "No audio stream found in file",
     "FILE_DECODE_ERROR": "Audio decode failed",
@@ -2230,12 +2424,19 @@
     "SCAN_DIR_NOT_SELECTED": "No directory selected",
     "TAG_READ_FAILED": "Failed to read tags",
     "TAG_WRITE_FAILED": "Failed to write tags",
+    "COVER_TOO_LARGE": "Cover image is too large (maximum 15MB)",
     "MAX_CONSECUTIVE_FAILURES": "Too many consecutive playback failures",
     "UNKNOWN": "Operation failed"
   },
   "tagEditor": {
     "title": "Edit Metadata",
     "replaceCover": "Replace Cover",
+    "applyCoverToAlbum": "Apply to Album",
+    "applyCoverToAlbumTitle": "Apply cover to album?",
+    "applyCoverToAlbumConfirm": "Replace album art for {count} local tracks in \"{album}\"? Text metadata will not be changed.",
+    "applyCoverToAlbumSuccess": "Cover updated for {count} tracks",
+    "applyCoverToAlbumFailed": "Cover updated for {updated} of {count} tracks",
+    "replaceCoverFromMatch": "Replace album art from online match",
     "onlineMatch": "Auto Match Tags",
     "matchHint": "Don't want to fill tags manually?",
     "noMatches": "No matches found",

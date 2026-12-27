@@ -9,6 +9,7 @@ import { getNextTrackCandidate } from "@/core/player/candidate";
 import { invalidatePreloadedLyric, preloadLyricForTrack } from "@/services/lyric/preload";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
+import { useAutoDjStore } from "@/stores/autoDj";
 import { useStreamingStore } from "@/stores/streaming";
 import { usePluginsStore } from "@/stores/plugins";
 import { useMediaStore } from "@/stores/media";
@@ -44,7 +45,8 @@ const buildContextKey = (track: Track): string => {
     track.cueAudioPath ?? "",
     settings.player.songLevel,
     settings.player.allowTrialPlay,
-    settings.preset.fuckDjMode,
+    settings.preset.skipKeywordsSongs,
+    settings.preset.skipTrackKeywords.join("\u0000"),
     streaming.activeServerId ?? "",
     plugins.list
       .map((plugin) =>
@@ -136,7 +138,7 @@ export const consumePreloadedTrack = (track: Track): NextTrackPreloadResult | nu
  */
 export const scheduleNextTrackPreload = (): void => {
   const settings = useSettingsStore();
-  if (!settings.player.preloadNextTrack) {
+  if (!settings.player.preloadNextTrack || useAutoDjStore().enabled) {
     invalidateNextTrackPreload();
     return;
   }
@@ -151,7 +153,8 @@ export const scheduleNextTrackPreload = (): void => {
     playIndex: status.playIndex,
     queue: queue.queue.value,
     fmMode: status.fmMode,
-    fuckDjMode: settings.preset.fuckDjMode,
+    skipKeywordsSongs: settings.preset.skipKeywordsSongs,
+    skipTrackKeywords: settings.preset.skipTrackKeywords,
     shuffleMode: status.shuffleMode,
   });
 
@@ -211,12 +214,15 @@ export const installNextTrackPreloadWatchers = (): void => {
   const status = useStatusStore();
   const streaming = useStreamingStore();
   const plugins = usePluginsStore();
+  const autoDj = useAutoDjStore();
   stopContextWatch = watch(
     () => [
       settings.player.preloadNextTrack,
+      autoDj.enabled,
       settings.player.songLevel,
       settings.player.allowTrialPlay,
-      settings.preset.fuckDjMode,
+      settings.preset.skipKeywordsSongs,
+      settings.preset.skipTrackKeywords.join("\u0000"),
       status.playIndex,
       status.fmMode,
       status.shuffleMode,

@@ -1,4 +1,5 @@
-import { dialog, ipcMain } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -23,7 +24,7 @@ export const registerThemeIpc = (): void => {
   ipcMain.handle("theme:pickBackgroundImage", async (): Promise<string | null> => {
     try {
       const result = await dialog.showOpenDialog({
-        title: "选择背景图片",
+        title: "Select background image",
         properties: ["openFile"],
         filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "bmp", "gif"] }],
       });

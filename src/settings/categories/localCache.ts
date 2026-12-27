@@ -63,7 +63,7 @@ const localCacheCategory: SettingCategory = {
           type: "custom",
           component: DbCacheManager,
           fullWidth: true,
-          keywords: ["dbClearAll.label"],
+          keywords: ["dbClearAll.label", "cacheCategory.companionVideoSync"],
         },
       ],
     },

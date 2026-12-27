@@ -1,13 +1,22 @@
 import type { PlayerEvent } from "@shared/types/player";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
+import { useSettingsStore } from "@/stores/settings";
 import { useFavorite } from "@/composables/useFavorite";
 import * as playback from "@/services/playback";
 import * as autoClose from "@/services/autoClose";
-import * as abLoop from "@/services/abLoop";
 import * as cacheScheduler from "@/services/cacheScheduler";
+import { setDeviceVolume } from "@/services/deviceVolume";
 import * as playStats from "./stats";
+import { handleError } from "@/utils/errors";
 import {
+  handleAutoDjTrackEnded,
+  isAutoDjEngineActive,
+  isAutoDjToggled,
+} from "@/services/autoDj/controller";
+import {
+  applySavedVolumeForActiveDevice,
+  getActiveDeviceId,
   hasReachedSeekTarget,
   insertManyToQueue,
   isSeeking,
@@ -42,10 +51,9 @@ const finishCurrentTrack = async (): Promise<void> => {
     if (stopByTimer) return;
     // 单曲循环：seek 回开头继续播放
     if (repeatOne) {
-      await seek(0);
-      await play();
+      await seek(0, true);
     } else {
-      await nextTrack();
+      await nextTrack("normal");
     }
   } finally {
     endedGuard = false;
@@ -59,6 +67,10 @@ const finishCurrentTrack = async (): Promise<void> => {
 export const handleEvent = async (event: PlayerEvent): Promise<void> => {
   const status = useStatusStore();
   switch (event.type) {
+    case "error":
+      status.abLoop.enable = false;
+      handleError(event.error);
+      break;
     case "status":
       // 歌曲加载中或 loading 事件不更新 UI，保持当前封面/进度/播放状态平滑过渡
       if (event.data.state === "loading" || status.trackLoading) break;
@@ -68,7 +80,15 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
         status.position = playback.setCurrentTime(event.data.position);
       }
       status.duration = event.data.duration;
-      status.volume = event.data.volume;
+      if (status.volume !== event.data.volume) {
+        status.volume = event.data.volume;
+        const settings = useSettingsStore();
+        if (settings.player.rememberDeviceVolume) {
+          const activeId = getActiveDeviceId();
+          if (activeId) setDeviceVolume(activeId, event.data.volume);
+        }
+      }
+      status.bitPerfectActive = event.data.bitPerfectActive;
       if (event.data.speed != null) {
         status.speed = event.data.speed;
         playback.setSpeed(event.data.speed);
@@ -92,26 +112,24 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       }
       // 歌词索引叠加用户设置的偏移；进度条仍走 adjusted 不受影响
       useMediaStore().updateLyricIndex(adjusted + status.lyricOffsetMs);
-      // AB 循环：到达 B 点 seek 回 A
-      abLoop.checkLoop(adjusted);
       // 推进延时缓存调度
       cacheScheduler.tick(adjusted);
-      const track = useMediaStore().track;
-      if (track?.cueEndMs != null && status.isPlaying && status.duration > 0) {
-        if (adjusted >= status.duration - 250) await finishCurrentTrack();
-      }
       break;
     }
     case "fftData":
       playback.setFftFrame(event.data.ldata, event.data.rdata);
       break;
     case "ended": {
-      await finishCurrentTrack();
+      if (!status.trackLoading) {
+        if (handleAutoDjTrackEnded()) break;
+        await finishCurrentTrack();
+      }
       break;
     }
     case "sourceError":
       // 音源失效（网络中断 / URL 过期）
-      await recoverFromSourceFailure();
+      if (isAutoDjToggled() && isAutoDjEngineActive()) break;
+      if (!status.trackLoading) await recoverFromSourceFailure();
       break;
     case "play":
       await play();
@@ -141,7 +159,15 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       await useFavorite().toggle(useMediaStore().track);
       break;
     case "deviceChanged": {
-      refreshDevices();
+      const prevActiveId = getActiveDeviceId();
+      await refreshDevices();
+      const settings = useSettingsStore();
+      if (settings.player.outputDevice === null && settings.player.rememberDeviceVolume) {
+        const nextActiveId = getActiveDeviceId();
+        if (nextActiveId && nextActiveId !== prevActiveId) {
+          await applySavedVolumeForActiveDevice();
+        }
+      }
       break;
     }
   }

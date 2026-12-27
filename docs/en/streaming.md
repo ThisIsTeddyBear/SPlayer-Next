@@ -22,7 +22,7 @@ In addition to local music and online sources, SPlayer-Next can connect to self-
 You can configure and switch between multiple servers. Browsing data is cached locally for faster subsequent access.
 
 ::: tip Credential security
-The main process prefers the operating system's `safeStorage` to encrypt server credentials locally. `accessToken` and `userId` are not persisted and are acquired again on each connection. If secure storage is unavailable, the app logs a warning and stores the password as Base64. Base64 is not encryption, so use this fallback only on a trusted device and user account.
+The main process requires the operating system's `safeStorage` to encrypt server credentials locally. `accessToken` and `userId` remain in the main-process session cache and are acquired again on each connection. If secure storage is unavailable, including the Linux `basic_text` backend, saving credentials fails. Configure or unlock your system keychain and reconnect.
 :::
 
 ## Troubleshooting

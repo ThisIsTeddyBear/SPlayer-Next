@@ -1,5 +1,6 @@
 @import "/fonts/font.css";
 @import "./markdown.css";
+@import "./song-theme.css";
 
 * {
   margin: 0;
@@ -15,6 +16,19 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text;
+}
+
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
 }
 
 a,
@@ -34,7 +48,8 @@ img {
 :root {
   --s-app-bg: rgb(var(--s-surface));
 }
-html[data-appearance-style="image"] {
+html[data-appearance-style="image"],
+html[data-song-theme="active"] {
   --s-app-bg: transparent;
 }
 

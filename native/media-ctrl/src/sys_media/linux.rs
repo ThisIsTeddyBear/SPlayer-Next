@@ -193,7 +193,7 @@ async fn process_metadata(
 
     let mut mb = Metadata::builder()
         .title(payload.title)
-        .artist([payload.artist])
+        .artist(payload.artists)
         .album(payload.album);
 
     let track_id = SystemTime::now()
@@ -300,10 +300,10 @@ async fn run_mpris_loop(
         .maximum_rate(2.0)
         .playback_status(MprisPlaybackStatus::Stopped)
         .identity("SPlayer-Next")
-        .desktop_entry("top.imsyy.splayer_next")
+        .desktop_entry("io.github.thisisteddybear.splayer_next")
         .build()
         .await
-        .map_err(|e| anyhow::anyhow!("MPRIS 初始化失败: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Failed to initialize MPRIS: {e}"))?;
 
     setup_signals(&player, handler.clone());
 

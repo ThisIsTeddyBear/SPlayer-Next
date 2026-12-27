@@ -18,7 +18,6 @@ time = { workspace = true }
 
 # Discord RPC
 discord-rich-presence = "1.0"
-url = "2.5"
 
 [build-dependencies]
 napi-build = { workspace = true }

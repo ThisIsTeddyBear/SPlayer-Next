@@ -172,8 +172,17 @@ const moreMenuItems = computed<DropdownMenuItem[]>(() => {
   const isOnline = source !== "local" && source !== "streaming";
   const isLocal = source === "local";
   const list: DropdownMenuItem[] = [
-    { key: "batchManage", label: t("songList.batch.manage"), icon: IconLucideListChecks },
-    { key: "edit", label: editLabel.value, icon: IconLucidePencil, show: manage.canManage.value },
+    {
+      key: "batchManage",
+      label: t("songList.batch.manage"),
+      icon: IconLucideListChecks,
+    },
+    {
+      key: "edit",
+      label: editLabel.value,
+      icon: IconLucidePencil,
+      show: manage.canManage.value,
+    },
     {
       key: "delete",
       label: t("collection.delete", { type: typeLabel.value }),
@@ -253,8 +262,8 @@ onBeforeUnmount(() => {
         <SImg
           :src="collection.cover"
           :alt="collection.title"
-          class="rounded-xl shrink-0 transition-[width,height] duration-300"
-          :class="collapsed ? 'size-20' : 'size-40'"
+          class="shrink-0 transition-[width,height] duration-300"
+          :class="collapsed ? 'size-20 rounded-md' : 'size-40 rounded-lg'"
         />
         <!-- 信息 -->
         <div class="flex-1 flex flex-col min-w-0">
@@ -326,7 +335,11 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="flex items-center gap-1 shrink-0">
                     <IconLucideListMusic class="shrink-0" />
-                    {{ t("common.totalSongs", { count: collection.tracks.length }) }}
+                    {{
+                      t("common.totalSongs", {
+                        count: collection.tracks.length,
+                      })
+                    }}
                   </span>
                   <span v-if="totalDuration" class="flex items-center gap-1 shrink-0">
                     <IconLucideHourglass class="shrink-0" />
@@ -425,6 +438,7 @@ onBeforeUnmount(() => {
           enable-sort
           @scroll="handleListScroll"
           @change="handleTracksRemoved"
+          @track-updated="loadCollection"
         />
       </div>
       <!-- 加载中 -->
@@ -438,8 +452,12 @@ onBeforeUnmount(() => {
       <div v-else-if="error" key="error" class="flex-1 flex items-center justify-center px-6">
         <div class="text-center text-red-500/85">
           <IconLucideTriangleAlert class="size-14 mx-auto mb-4 opacity-50" />
-          <div class="text-sm font-medium mb-1">{{ t("search.errorTitle") }}</div>
-          <div class="text-xs opacity-80 break-all max-w-xs mb-4">{{ error }}</div>
+          <div class="text-sm font-medium mb-1">
+            {{ t("search.errorTitle") }}
+          </div>
+          <div class="text-xs opacity-80 break-all max-w-xs mb-4">
+            {{ error }}
+          </div>
           <SButton type="primary" variant="secondary" @click="loadCollection">
             <template #icon><IconLucideRefreshCw /></template>
             {{ t("common.retry") }}
@@ -494,7 +512,12 @@ onBeforeUnmount(() => {
       :title="t('collection.delete', { type: typeLabel })"
     >
       <p class="text-sm text-on-surface-variant">
-        {{ t("collection.deleteConfirm", { type: typeLabel, title: collection?.title ?? "" }) }}
+        {{
+          t("collection.deleteConfirm", {
+            type: typeLabel,
+            title: collection?.title ?? "",
+          })
+        }}
       </p>
       <template #footer="{ close }">
         <SButton variant="secondary" :disabled="manage.deleting.value" @click="close">

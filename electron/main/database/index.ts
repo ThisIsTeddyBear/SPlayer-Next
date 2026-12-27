@@ -24,6 +24,9 @@ export const initDatabase = (): void => {
   fs.mkdirSync(databaseDir, { recursive: true });
   db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
+  db.pragma("synchronous = NORMAL");
+  db.pragma("cache_size = -64000");
+  db.pragma("temp_store = MEMORY");
 
   // lyric_cache 是纯缓存表：如果老 DB 里的 schema 跟当前代码期望的不一致，直接丢重建
   const cols = db.prepare("PRAGMA table_info(lyric_cache)").all() as { name: string }[];
@@ -40,6 +43,7 @@ export const initDatabase = (): void => {
       cue_start_ms INTEGER,
       cue_end_ms INTEGER,
       title TEXT NOT NULL,
+      isrc TEXT,
       track INTEGER,
       artists TEXT NOT NULL DEFAULT '[]',
       album TEXT,
@@ -57,6 +61,39 @@ export const initDatabase = (): void => {
     );
     CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
     CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+      id UNINDEXED,
+      title,
+      artist,
+      album,
+      tokenize = 'unicode61'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
+      INSERT INTO tracks_fts(id, title, artist, album)
+      VALUES (
+        new.id,
+        new.title,
+        COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(new.artists)), ''),
+        COALESCE(json_extract(new.album, '$.name'), '')
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
+      DELETE FROM tracks_fts WHERE id = old.id;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+      DELETE FROM tracks_fts WHERE id = old.id;
+      INSERT INTO tracks_fts(id, title, artist, album)
+      VALUES (
+        new.id,
+        new.title,
+        COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(new.artists)), ''),
+        COALESCE(json_extract(new.album, '$.name'), '')
+      );
+    END;
 
     CREATE TABLE IF NOT EXISTS account_sessions (
       platform TEXT PRIMARY KEY,
@@ -81,6 +118,26 @@ export const initDatabase = (): void => {
       PRIMARY KEY (fingerprint, platform)
     );
 
+    CREATE TABLE IF NOT EXISTS companion_video_cache (
+      pair_key TEXT PRIMARY KEY,
+      file_versions TEXT NOT NULL,
+      algorithm_version INTEGER NOT NULL,
+      segments TEXT NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_companion_video_cache_last_used
+      ON companion_video_cache(last_used_at);
+
+    CREATE TABLE IF NOT EXISTS companion_video_framing_cache (
+      video_key TEXT PRIMARY KEY,
+      file_version TEXT NOT NULL,
+      algorithm_version INTEGER NOT NULL,
+      framing TEXT NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_companion_video_framing_cache_last_used
+      ON companion_video_framing_cache(last_used_at);
+
     CREATE TABLE IF NOT EXISTS lyric_ttml_cache (
       platform TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -88,6 +145,33 @@ export const initDatabase = (): void => {
       fetched_at INTEGER NOT NULL,
       PRIMARY KEY (platform, id)
     );
+
+    CREATE TABLE IF NOT EXISTS lyric_romanization_cache (
+      lyric_text TEXT PRIMARY KEY,
+      romanization TEXT NOT NULL,
+      cached_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_lyric_romanization_cache_last_used
+      ON lyric_romanization_cache(last_used_at);
+
+    CREATE TABLE IF NOT EXISTS auto_dj_analysis (
+      fingerprint TEXT PRIMARY KEY,
+      schema_version INTEGER NOT NULL,
+      analyzer_version TEXT NOT NULL,
+      track_id TEXT,
+      data TEXT NOT NULL,
+      analyzed_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL,
+      bpm REAL,
+      bpm_confidence REAL,
+      camelot_number INTEGER,
+      camelot_letter TEXT,
+      energy REAL,
+      duration_ms REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_last_used
+      ON auto_dj_analysis(last_used_at);
 
     CREATE TABLE IF NOT EXISTS song_cache (
       cache_key TEXT PRIMARY KEY,
@@ -111,6 +195,14 @@ export const initDatabase = (): void => {
     );
     CREATE INDEX IF NOT EXISTS idx_play_history_started ON play_history(started_at);
     CREATE INDEX IF NOT EXISTS idx_play_history_track ON play_history(source, track_id);
+
+    CREATE TABLE IF NOT EXISTS recognition_history (
+      song_id TEXT PRIMARY KEY,
+      candidate_json TEXT NOT NULL,
+      recognized_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_recognition_history_recognized
+      ON recognition_history(recognized_at DESC);
 
     CREATE TABLE IF NOT EXISTS favorite_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,6 +308,26 @@ export const initDatabase = (): void => {
     CREATE INDEX IF NOT EXISTS idx_remote_playlists_generation
       ON remote_playlists(server_id, generation);
 
+  `);
+  // 旧版本分析缓存表没有摘要列和索引，启动时按需补齐
+  const analysisDb = db;
+  const analysisColumns = analysisDb.prepare("PRAGMA table_info(auto_dj_analysis)").all() as {
+    name: string;
+  }[];
+  const ensureAnalysisColumn = (name: string, definition: string): void => {
+    if (analysisColumns.some((column) => column.name === name)) return;
+    analysisDb.exec(`ALTER TABLE auto_dj_analysis ADD COLUMN ${name} ${definition}`);
+  };
+  ensureAnalysisColumn("bpm", "REAL");
+  ensureAnalysisColumn("bpm_confidence", "REAL");
+  ensureAnalysisColumn("camelot_number", "INTEGER");
+  ensureAnalysisColumn("camelot_letter", "TEXT");
+  ensureAnalysisColumn("energy", "REAL");
+  ensureAnalysisColumn("duration_ms", "REAL");
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_bpm ON auto_dj_analysis(bpm);
+    CREATE INDEX IF NOT EXISTS idx_auto_dj_analysis_camelot
+      ON auto_dj_analysis(camelot_number, camelot_letter);
   `);
   migrate(db);
   libraryLog.info(`数据库已初始化: ${dbPath}`);

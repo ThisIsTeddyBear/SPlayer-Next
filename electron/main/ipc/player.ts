@@ -1,5 +1,6 @@
 import { extname } from "node:path";
-import { app, ipcMain, powerMonitor } from "electron";
+import { ipcMain } from "./trusted";
+import { app, powerMonitor } from "electron";
 import { sendToMain } from "@main/utils/broadcast";
 import { readFileAutoEncoding } from "@main/utils/encoding";
 import { wsBroadcast } from "@main/server/broadcast";
@@ -7,10 +8,9 @@ import { toCacheUrl } from "@main/utils/protocol";
 import { toMs } from "@main/utils/time";
 import * as mediaService from "@main/services/media";
 import * as nowPlaying from "@main/services/nowPlaying";
-import * as lastfm from "@main/services/lastfm";
-import * as neteaseScrobble from "@main/services/neteaseScrobble";
+import { isSeekPending, seekPlayback } from "@main/services/playerControl";
 import { fetchBytes } from "@main/utils/fetchBytes";
-import { getPlayer, resetPlayer, onPlayerCreated } from "@main/services/engine";
+import { getPlayer, resetPlayer, shutdownPlayer, onPlayerCreated } from "@main/services/engine";
 import {
   cancelPendingReinit,
   setPauseOnDeviceSwitch,
@@ -30,64 +30,56 @@ import { getMainWindow, setTaskbarProgress } from "@main/window";
 import { store } from "@main/store";
 import { appName, getSongCacheDir } from "@main/utils/config";
 import * as songCache from "@main/services/songCache";
-import { parseArtists, parseAlbum, formatArtists } from "@main/utils/metadata";
+import { parseArtists, parseAlbum, formatArtists, artistNames } from "@main/utils/metadata";
 import { playerLog } from "@main/utils/logger";
+import { releasePowerBlocker, updatePowerBlocker } from "@main/utils/powerBlocker";
 import { ErrorCode } from "@shared/types/errors";
-import type { LoadOptions, RepeatMode, ShuffleMode, PlayerState } from "@shared/types/player";
+import type {
+  Artist,
+  LoadOptions,
+  RepeatMode,
+  ShuffleMode,
+  PlayerState,
+} from "@shared/types/player";
 import type { MediaEvent } from "@main/services/media";
 import { JsPlayerEvent } from "@splayer/audio-engine";
+import * as autoDjEngine from "@main/services/autoDj/engineService";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
 
-interface CueRange {
-  startMs: number;
-  durationMs: number;
-}
+import {
+  beginPlaybackLoad,
+  clearPlaybackTimeline,
+  getCueRange,
+  getPlaybackGeneration,
+  isCurrentPlaybackLoad,
+  toDisplayPositionMs,
+  toDisplayDurationMs,
+} from "@main/services/playbackTimeline";
 
-/** 当前加载的 CUE 分轨范围 */
-let activeCueRange: CueRange | null = null;
-
-/** 从 Track 元数据提取 CUE 分轨范围 */
-const cueRangeFromTrack = (track: LoadOptions["meta"] | null | undefined): CueRange | null => {
-  const start = track?.cueStartMs;
-  const end = track?.cueEndMs;
-  if (start == null || end == null || end <= start) return null;
-  return { startMs: start, durationMs: end - start };
-};
-
-/** 引擎绝对时间转换为当前曲目展示时间 */
-const toDisplayPositionMs = (positionMs: number): number => {
-  if (!activeCueRange) return positionMs;
-  return Math.max(0, Math.min(activeCueRange.durationMs, positionMs - activeCueRange.startMs));
-};
-
-/** 当前曲目展示时长 */
-const toDisplayDurationMs = (durationMs: number): number =>
-  activeCueRange?.durationMs ?? durationMs;
-
-/** 展示时间转换为引擎绝对时间 */
-const toEnginePositionMs = (positionMs: number): number =>
-  activeCueRange ? activeCueRange.startMs + positionMs : positionMs;
-
-/** 返回失败响应，附带日志 */
 const fail = (code: ErrorCode, error?: unknown) => {
   if (error) playerLog.error(`${code}:`, error);
   return { success: false as const, error: code };
 };
 
-/** 判断原生错误是否为设备错误 */
 const isNativeDeviceError = (error: unknown): boolean => String(error).includes("[Device]");
 const isNativeSourceNotFoundError = (error: unknown): boolean =>
   String(error).includes("[SourceNotFound]");
 const isNativeNetworkError = (error: unknown): boolean =>
   String(error).includes("[NetworkUnreachable]");
+
+let abLoopRange: { pointA: number; pointB: number } | null = null;
+let boundaryPending = false;
+let cueEndedGeneration: number | null = null;
 const isNativeCancelledError = (error: unknown): boolean => String(error).includes("[Cancelled]");
 
-/** 根据原生错误特征和音源类型，将异常分类为标准 ErrorCode */
 const classifyLoadError = (error: unknown, source: string): ErrorCode => {
   const msg = error instanceof Error ? error.message : String(error);
   if (isNativeCancelledError(error)) {
     return ErrorCode.LOAD_SUPERSEDED;
+  }
+  if (/exclusive playback|exclusive audio|rejected exclusive/i.test(msg)) {
+    return ErrorCode.EXCLUSIVE_AUDIO_UNAVAILABLE;
   }
   if (isNativeDeviceError(error) || /output device|NoDevice|DeviceNotAvailable/i.test(msg)) {
     return ErrorCode.DEVICE_NOT_FOUND;
@@ -102,15 +94,15 @@ const classifyLoadError = (error: unknown, source: string): ErrorCode => {
 };
 
 /**
- * 播放器原生事件回调
- * @param inst 播放器实例
  */
 const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"]>): void => {
   inst.onEvent((event: JsPlayerEvent) => {
+    // Auto DJ 接管期间普通播放器只做停用/交接，避免其旧事件覆盖双 deck 状态
+    if (autoDjEngine.isArmed()) return;
     switch (event.type) {
       case "stateChanged": {
         const state = (event.state ?? "idle") as PlayerState;
-        // 更新缩略图工具栏和托盘菜单
+        updatePowerBlocker(state === "playing" || state === "loading");
         getThumbar()?.updateThumbar(state === "playing");
         setTrayPlayState(state === "playing" ? "playing" : "paused");
         if (state === "playing") {
@@ -126,18 +118,18 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
           mediaService.setPlayState({ status: "Paused" });
           setTaskbarProgress(-1);
         }
-        nowPlaying.onPlayStateChange(state);
-        lastfm.onState(state === "playing");
-        neteaseScrobble.onState(state === "playing");
+        const position = toDisplayPositionMs(toMs(inst.getPosition()));
+        nowPlaying.onPlayStateChange(state, position);
         const statusEvent = {
           type: "status",
           data: {
             state,
-            position: toDisplayPositionMs(toMs(inst.getPosition())),
+            position,
             duration: toDisplayDurationMs(toMs(inst.getDuration())),
             volume: inst.getVolume(),
             speed: inst.getSpeed(),
             isFinished: false,
+            bitPerfectActive: inst.getStatus().bitPerfectActive,
           },
         };
         sendToMain("player:event", statusEvent);
@@ -148,34 +140,59 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         sendToMain("player:event", { type: "ended" });
         wsBroadcast({ type: "ended" });
         mediaService.setPlayState({ status: "Paused" });
-        lastfm.onEnded();
-        neteaseScrobble.onEnded();
         setTaskbarProgress(-1);
         break;
       }
       case "sourceError": {
-        // 音源失效（网络中断 / URL 过期）
         sendToMain("player:event", { type: "sourceError" });
         mediaService.setPlayState({ status: "Paused" });
-        neteaseScrobble.onState(false);
         setTaskbarProgress(-1);
         break;
       }
       case "position": {
+        if (isSeekPending()) break;
         const posMs = toDisplayPositionMs(toMs(event.position ?? 0));
         const durMs = toDisplayDurationMs(toMs(event.duration ?? 0));
+        const generation = getPlaybackGeneration();
+        const playing = inst.getStatus().state === "playing";
+        if (playing) {
+          if (abLoopRange && posMs >= abLoopRange.pointB) {
+            if (!boundaryPending) {
+              boundaryPending = true;
+              const targetMs = abLoopRange.pointA;
+              void seekPlayback(targetMs, true)
+                .catch((error) => {
+                  if (!isCurrentPlaybackLoad(generation)) return;
+                  abLoopRange = null;
+                  playerLog.warn("AB 循环跳转失败", error);
+                  sendToMain("player:event", { type: "error", error: ErrorCode.UNKNOWN });
+                })
+                .finally(() => {
+                  if (isCurrentPlaybackLoad(generation)) boundaryPending = false;
+                });
+            }
+            break;
+          }
+          if (posMs < durMs) cueEndedGeneration = null;
+          if (getCueRange() && posMs >= durMs && cueEndedGeneration !== generation) {
+            cueEndedGeneration = generation;
+            inst.pauseImmediately();
+            sendToMain("player:event", { type: "ended" });
+            wsBroadcast({ type: "ended" });
+            break;
+          }
+        }
         const positionEvent = {
           type: "position",
           data: { position: posMs, duration: durMs },
         };
-        // 主窗口隐藏时跳过高频推送
         if (getMainWindow()?.isVisible()) sendToMain("player:event", positionEvent);
         wsBroadcast(positionEvent);
         mediaService.setTimeline({ currentMs: posMs, totalMs: durMs });
-        nowPlaying.onPosition(posMs, true);
-        lastfm.onPosition();
-        neteaseScrobble.onPosition(posMs);
-        if (store.get("system.taskbarProgress") && durMs > 0) setTaskbarProgress(posMs / durMs);
+        nowPlaying.onPosition(posMs, playing);
+        if (store.get("system.taskbarProgress") && durMs > 0) {
+          setTaskbarProgress(posMs / durMs, !playing);
+        }
         break;
       }
       case "fftData": {
@@ -185,14 +202,12 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         break;
       }
       case "outputFailed": {
-        // 运行期流错误（CPAL/Rodio），重建输出流恢复播放
-        playerLog.warn("检测到音频输出流错误，触发恢复");
+        playerLog.warn("Detected audio output stream error; starting recovery");
         requestReinit(inst);
         break;
       }
       case "outputStalled": {
-        // 看门狗：无流错误但长期未消费样本
-        playerLog.warn("检测到音频输出停滞，触发恢复");
+        playerLog.warn("Detected stalled audio output; starting recovery");
         requestReinit(inst);
         break;
       }
@@ -200,24 +215,25 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
   });
 };
 
-/** 每次 player:load 自增 */
-let loadSeq = 0;
-
-/** 播放器相关 IPC */
 export const registerPlayerIpc = (): void => {
-  // 注册实例创建/重建时的回调
   onPlayerCreated(registerNativeEvents);
   onPlayerCreated(startDeviceMonitoring);
-  // 加载音频文件
   ipcMain.handle("player:load", async (_event, source: string, options: LoadOptions = {}) => {
     cancelPendingReinit();
+    if (autoDjEngine.isArmed()) {
+      abLoopRange = null;
+      boundaryPending = false;
+      cueEndedGeneration = null;
+      return autoDjEngine.loadCurrentTrack(source, options);
+    }
+    abLoopRange = null;
+    boundaryPending = false;
+    cueEndedGeneration = null;
     const autoPlay = options.autoPlay ?? true;
     const authoritative = options.meta ?? null;
-    const cueRange = cueRangeFromTrack(authoritative);
-    activeCueRange = cueRange;
-    // 非本地音源
+    const seq = beginPlaybackLoad(authoritative);
+    const cueRange = getCueRange();
     const isRemote = authoritative != null && authoritative.source !== "local";
-    const seq = ++loadSeq;
     try {
       const inst = getPlayer();
       const loadingEvent = {
@@ -229,11 +245,11 @@ export const registerPlayerIpc = (): void => {
           volume: inst.getVolume(),
           speed: inst.getSpeed(),
           isFinished: false,
+          bitPerfectActive: inst.getStatus().bitPerfectActive,
         },
       };
       sendToMain("player:event", loadingEvent);
       wsBroadcast(loadingEvent);
-      // 在线封面原图 URL
       const remoteCover =
         authoritative && authoritative.source !== "local"
           ? (authoritative.coverOriginal ?? authoritative.cover)
@@ -244,71 +260,66 @@ export const registerPlayerIpc = (): void => {
           : undefined;
       const coverUrl =
         coverFetchUrl && /^https?:\/\//i.test(coverFetchUrl) ? coverFetchUrl : undefined;
-      // 写一次 SMTC/托盘/标题
       const applyDisplay = (
         title: string,
-        artist: string,
+        artists: Artist[],
         album: string,
         coverData: Buffer | undefined,
         durationMs: number,
       ): void => {
-        const header = artist ? `${title} - ${artist}` : title || appName;
-        mediaService.setMetadata({ title, artist, album, coverData, coverUrl, durationMs });
+        const artistText = formatArtists(artists);
+        const header = artistText ? `${title} - ${artistText}` : title || appName;
+        mediaService.setMetadata({
+          title,
+          artists: artistNames(artists),
+          album,
+          coverData,
+          coverUrl,
+          durationMs,
+        });
         mediaService.setPlayState({ status: autoPlay ? "Playing" : "Paused" });
         getMainWindow()?.setTitle(header);
         setTraySongName(header);
         setTrayPlayState(autoPlay ? "playing" : "paused");
       };
-      // 流媒体乐观更新
       if (authoritative) {
         applyDisplay(
           authoritative.title || source.split(/[/\\]/).pop() || source,
-          formatArtists(authoritative.artists ?? []),
+          authoritative.artists ?? [],
           authoritative.album?.name ?? "",
           undefined,
           authoritative.duration ?? 0,
         );
       } else {
-        applyDisplay(source.split(/[/\\]/).pop() || source, "", "", undefined, 0);
+        applyDisplay(source.split(/[/\\]/).pop() || source, [], "", undefined, 0);
       }
       const meta = await inst.load(source, cueRange ? false : autoPlay);
+      if (!isCurrentPlaybackLoad(seq)) return fail(ErrorCode.LOAD_SUPERSEDED);
       if (cueRange) {
         await inst.seek(cueRange.startMs / 1000);
+        if (!isCurrentPlaybackLoad(seq)) return fail(ErrorCode.LOAD_SUPERSEDED);
         if (autoPlay) await inst.play();
       }
+      if (!isCurrentPlaybackLoad(seq)) return fail(ErrorCode.LOAD_SUPERSEDED);
       const nativeDurationMs = toMs(meta.duration);
       const durationMs = toDisplayDurationMs(nativeDurationMs);
       const fallbackTitle = meta.title || source.split(/[/\\]/).pop() || source;
       const displayTitle = authoritative?.title ?? fallbackTitle;
-      const displayArtist = authoritative
-        ? formatArtists(authoritative.artists ?? [])
-        : formatArtists(parseArtists(meta.artist ?? ""));
+      const displayArtists = authoritative
+        ? (authoritative.artists ?? [])
+        : parseArtists(meta.artist ?? "");
       const displayAlbum = authoritative?.album?.name ?? parseAlbum(meta.album ?? "")?.name ?? "";
-      // 本地封面
       const localCover = isRemote ? null : (inst.getCoverRaw() ?? null);
-      applyDisplay(displayTitle, displayArtist, displayAlbum, localCover ?? undefined, durationMs);
+      applyDisplay(displayTitle, displayArtists, displayAlbum, localCover ?? undefined, durationMs);
       if (!isRemote) setTaskbarThumbnailCover(meta.cover);
       // Last.fm
-      const primaryArtist =
-        authoritative?.artists?.[0]?.name ??
-        parseArtists(meta.artist ?? "")[0]?.name ??
-        displayArtist;
-      lastfm.onTrackLoaded({
-        title: displayTitle,
-        artist: primaryArtist,
-        album: displayAlbum,
-        durationMs,
-        autoPlay,
-      });
-      neteaseScrobble.onTrackLoaded(authoritative, options.context, durationMs, autoPlay);
-      // 远端高清封面
       if (coverFetchUrl) {
         void fetchBytes(coverFetchUrl).then((buf) => {
           if (!buf) return;
-          if (seq !== loadSeq) return;
+          if (!isCurrentPlaybackLoad(seq)) return;
           mediaService.setMetadata({
             title: displayTitle,
-            artist: displayArtist,
+            artists: artistNames(displayArtists),
             album: displayAlbum,
             coverData: buf,
             coverUrl,
@@ -341,12 +352,12 @@ export const registerPlayerIpc = (): void => {
           quality,
         },
       };
-      playerLog.debug(`加载成功: ${displayTitle}`);
+      playerLog.debug(`Loaded successfully: ${displayTitle}`);
       return { success: true, data };
     } catch (error) {
-      if (seq === loadSeq) activeCueRange = null;
+      if (!isCurrentPlaybackLoad(seq)) return fail(ErrorCode.LOAD_SUPERSEDED);
+      clearPlaybackTimeline();
       const code = classifyLoadError(error, source);
-      // 解码失败的源指向歌曲缓存目录 → 文件已损坏，把这条缓存项作废
       if (code === ErrorCode.FILE_DECODE_ERROR && source.startsWith(getSongCacheDir())) {
         void songCache.invalidate(source);
       }
@@ -354,8 +365,10 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 恢复播放
   ipcMain.handle("player:play", async () => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.play();
+    }
     try {
       await getPlayer().play();
       return { success: true };
@@ -364,8 +377,10 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 暂停播放
   ipcMain.handle("player:pause", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.pause();
+    }
     try {
       getPlayer().pause();
       return { success: true };
@@ -374,11 +389,16 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 停止播放并释放资源
   ipcMain.handle("player:stop", () => {
     try {
+      abLoopRange = null;
+      boundaryPending = false;
+      cueEndedGeneration = null;
       cancelPendingReinit();
-      activeCueRange = null;
+      clearPlaybackTimeline();
+      if (autoDjEngine.isArmed()) {
+        return autoDjEngine.stop();
+      }
       getPlayer().stop();
       return { success: true };
     } catch (error) {
@@ -386,32 +406,43 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 跳转到指定播放位置
   ipcMain.handle("player:seek", async (_event, positionMs: number) => {
+    if (autoDjEngine.isEngineActive()) {
+      const result = await autoDjEngine.seekActive(positionMs);
+      if (result.success) cueEndedGeneration = null;
+      return result;
+    }
     try {
-      const enginePositionMs = toEnginePositionMs(positionMs);
-      const positionSecs = enginePositionMs / 1000;
-      await getPlayer().seek(positionSecs);
-      mediaService.setTimeline({
-        currentMs: positionMs,
-        totalMs: toDisplayDurationMs(toMs(getPlayer().getDuration())),
-        seeked: true,
-      });
-      return { success: true };
+      const position = await seekPlayback(positionMs, false);
+      if (position === null) return fail(ErrorCode.LOAD_SUPERSEDED);
+      cueEndedGeneration = null;
+      return { success: true, data: { position } };
+    } catch (error) {
+      if (isNativeCancelledError(error)) return fail(ErrorCode.LOAD_SUPERSEDED);
+      const position = toDisplayPositionMs(toMs(getPlayer().getPosition()));
+      return { ...fail(ErrorCode.UNKNOWN, error), data: { position } };
+    }
+  });
+
+  ipcMain.handle("player:setVolume", (_event, volume: number) => {
+    if (autoDjEngine.isEngineActive()) {
+      return autoDjEngine.setVolume(volume);
+    }
+    try {
+      const actualVolume = getPlayer().setVolume(volume);
+      mediaService.setVolume(actualVolume);
+      return { success: true, data: actualVolume };
     } catch (error) {
       return fail(ErrorCode.UNKNOWN, error);
     }
   });
 
-  // 设置音量（0.0 ~ 1.0）
-  ipcMain.handle("player:setVolume", (_event, volume: number) => {
-    try {
-      getPlayer().setVolume(volume);
-      mediaService.setVolume(volume);
-      return { success: true };
-    } catch (error) {
-      return fail(ErrorCode.UNKNOWN, error);
-    }
+  ipcMain.handle("player:setAbLoop", (_event, range: { pointA: number; pointB: number } | null) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
+    const duration = toDisplayDurationMs(toMs(getPlayer().getDuration()));
+    if (range && duration > 0 && range.pointB > duration) return fail(ErrorCode.UNKNOWN);
+    abLoopRange = range;
+    return { success: true };
   });
 
   ipcMain.handle("player:setPauseOnDeviceSwitch", (_event, enabled: boolean) => {
@@ -419,13 +450,15 @@ export const registerPlayerIpc = (): void => {
     return { success: true };
   });
 
-  // 获取当前音量
   ipcMain.handle("player:getVolume", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getStatusMs().volume };
+    }
     return { success: true, data: getPlayer().getVolume() };
   });
 
-  // 设置暂停/恢复时的渐变时长（毫秒），0 表示禁用
   ipcMain.handle("player:setFadeDuration", (_event, durationMs: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setFadeDuration(durationMs);
       return { success: true };
@@ -434,13 +467,15 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 获取当前渐变时长（毫秒）
   ipcMain.handle("player:getFadeDuration", () => {
+    if (autoDjEngine.isEngineActive()) return { success: true, data: 0 };
     return { success: true, data: getPlayer().getFadeDuration() };
   });
 
-  // 获取当前播放状态快照（转毫秒）
   ipcMain.handle("player:getStatus", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getStatusMs() };
+    }
     const raw = getPlayer().getStatus();
     return {
       success: true,
@@ -451,12 +486,32 @@ export const registerPlayerIpc = (): void => {
         volume: raw.volume,
         speed: getPlayer().getSpeed(),
         isFinished: raw.isFinished,
+        bitPerfectActive: raw.bitPerfectActive,
       },
     };
   });
 
-  // 重建音频输出设备
+  ipcMain.handle("player:getStreamInfo", () => {
+    if (autoDjEngine.isEngineActive()) return { success: true, data: null };
+    try {
+      const inst = getPlayer();
+      const info = inst.getStreamInfo();
+      return {
+        success: true,
+        data: info
+          ? {
+              ...info,
+              deviceName: inst.getSelectedDeviceName() ?? inst.getDefaultDeviceName() ?? "Unknown",
+            }
+          : null,
+      };
+    } catch (error) {
+      return fail(ErrorCode.UNKNOWN, error);
+    }
+  });
+
   ipcMain.handle("player:reinit", async () => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       await getPlayer().reinitOutput();
       return { success: true };
@@ -468,8 +523,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 启用/禁用音量均衡
   ipcMain.handle("player:setNormalizationEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setNormalizationEnabled(enabled);
       return { success: true };
@@ -478,8 +533,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 启用/禁用均衡器
   ipcMain.handle("player:setEqualizerEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setEqualizerEnabled(enabled);
       return { success: true };
@@ -488,8 +543,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 更新均衡器频段增益（dB 数组，长度 10）
   ipcMain.handle("player:setEqualizerBands", (_event, gainsDb: number[]) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setEqualizerBands(gainsDb);
       return { success: true };
@@ -498,8 +553,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 设置前级增益（dB）
   ipcMain.handle("player:setPreampGain", (_event, preampDb: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPreampGain(preampDb);
       return { success: true };
@@ -508,20 +563,20 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 设置播放速度（0.5 ~ 2.0），引擎侧自动 clamp
   ipcMain.handle("player:setSpeed", (_event, speed: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setSpeed(speed);
       mediaService.setRate(speed);
-      nowPlaying.onSpeedChange(speed);
+      nowPlaying.onSpeedChange(speed, toDisplayPositionMs(toMs(getPlayer().getPosition())));
       return { success: true };
     } catch (error) {
       return fail(ErrorCode.UNKNOWN, error);
     }
   });
 
-  // 设置音调偏移（半音 -12 ~ 12），引擎侧自动 clamp
   ipcMain.handle("player:setPitch", (_event, semitones: number) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPitch(semitones);
       return { success: true };
@@ -530,8 +585,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 设置"音调同步"开关（true = 变速保音调）
   ipcMain.handle("player:setPitchSync", (_event, sync: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setPitchSync(sync);
       return { success: true };
@@ -540,8 +595,8 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 启用/禁用 FFT 频谱推送（前端组件挂载时启用，卸载时禁用）
   ipcMain.handle("player:setFftEnabled", (_event, enabled: boolean) => {
+    if (autoDjEngine.isEngineActive()) return { success: true };
     try {
       getPlayer().setFftEnabled(enabled);
       return { success: true };
@@ -550,16 +605,16 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 获取 FFT 频谱数据（128 个频段，值域 0.0 ~ 1.0）
   ipcMain.handle("player:getFftData", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: { ldata: [], rdata: [] } };
+    }
     return { success: true, data: getPlayer().getFftData() };
   });
 
-  // 按需读取外部歌词文件内容
-  // 后缀白名单：该通道只服务歌词文件，防止被当成任意文件读取接口
-  // 必须与引擎扫描列表一致（native/audio-engine/src/metadata.rs 的 LYRIC_EXTENSIONS）
   const LYRIC_FILE_EXTS = new Set([
     ".ttml",
+    ".json",
     ".lys",
     ".qrc",
     ".krc",
@@ -572,7 +627,7 @@ export const registerPlayerIpc = (): void => {
     try {
       const ext = extname(filePath).toLowerCase();
       if (!LYRIC_FILE_EXTS.has(ext)) {
-        return fail(ErrorCode.UNKNOWN, new Error(`不支持的歌词文件类型: ${ext}`));
+        return fail(ErrorCode.UNKNOWN, new Error(`Unsupported lyric file type: ${ext}`));
       }
       const content = await readFileAutoEncoding(filePath);
       return { success: true, data: content };
@@ -581,22 +636,26 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 获取当前歌曲的原始高清封面（base64 data URL）
-  // 用于全屏播放器等需要高清封面的场景，按需调用，不缓存
   ipcMain.handle("player:getCoverRaw", () => {
+    if (autoDjEngine.isEngineActive()) {
+      return { success: true, data: autoDjEngine.getCoverRawDataUrl() };
+    }
     try {
       const inst = getPlayer();
       const raw = inst.getCoverRaw();
       if (!raw) return { success: true, data: null };
-      // 转为 base64 data URL，用完即丢，不持有引用
       const base64 = Buffer.from(raw).toString("base64");
-      return { success: true, data: `data:image/jpeg;base64,${base64}` };
+      const mime = raw
+        .subarray(0, 8)
+        .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        ? "image/png"
+        : "image/jpeg";
+      return { success: true, data: `data:${mime};base64,${base64}` };
     } catch (error) {
       return fail(ErrorCode.UNKNOWN, error);
     }
   });
 
-  // 获取所有音频输出设备
   ipcMain.handle("player:getOutputDevices", () => {
     try {
       return { success: true, data: getPlayer().getOutputDevices() };
@@ -605,7 +664,6 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 获取系统默认输出设备名称
   ipcMain.handle("player:getDefaultDeviceName", () => {
     try {
       return { success: true, data: getPlayer().getDefaultDeviceName() ?? null };
@@ -614,10 +672,12 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 切换输出设备（传设备 ID，null 使用系统默认）
   ipcMain.handle(
     "player:setOutputDevice",
     async (_event, deviceId: string | null, pauseBeforeSwitch = false) => {
+      if (autoDjEngine.isArmed()) {
+        await autoDjEngine.disable();
+      }
       try {
         cancelPendingReinit();
         if (pauseBeforeSwitch) getPlayer().pauseImmediately();
@@ -632,7 +692,19 @@ export const registerPlayerIpc = (): void => {
     },
   );
 
-  // 获取当前选择的输出设备名称
+  ipcMain.handle("player:setExclusiveAudio", async (_event, enabled: boolean) => {
+    if (autoDjEngine.isArmed()) {
+      await autoDjEngine.disable();
+    }
+    try {
+      cancelPendingReinit();
+      await getPlayer().setExclusiveAudio(enabled);
+      return { success: true };
+    } catch (error) {
+      return fail(ErrorCode.EXCLUSIVE_AUDIO_UNAVAILABLE, error);
+    }
+  });
+
   ipcMain.handle("player:getSelectedDeviceName", () => {
     try {
       return { success: true, data: getPlayer().getSelectedDeviceName() ?? null };
@@ -641,25 +713,57 @@ export const registerPlayerIpc = (): void => {
     }
   });
 
-  // 渲染进程同步播放模式到托盘
   ipcMain.on("player:syncPlayMode", (_event, repeat: RepeatMode, shuffle: ShuffleMode) => {
     setTrayPlayMode(repeat, shuffle);
   });
 
-  // 渲染进程同步当前歌曲喜欢状态到托盘与缩略图工具栏
   ipcMain.on("player:syncLikeState", (_event, liked: boolean) => {
     setTrayLikeState(liked);
     getThumbar()?.updateLike(liked);
   });
 
-  // 转发渲染端发起的播放控制
   ipcMain.on("player:dispatch", (_event, type: string) => {
     sendToMain("player:event", { type });
   });
 
-  // 系统媒体事件处理
   mediaService.onEvent((event: MediaEvent) => {
     try {
+      if (event.type === "Play" && autoDjEngine.isEngineActive()) {
+        void autoDjEngine.play();
+        return;
+      }
+      if (event.type === "Pause" && autoDjEngine.isEngineActive()) {
+        autoDjEngine.pause();
+        return;
+      }
+      if (event.type === "Stop" && autoDjEngine.isArmed()) {
+        autoDjEngine.stop();
+        return;
+      }
+      if (event.type === "Seek" && autoDjEngine.isEngineActive() && event.positionMs != null) {
+        const positionMs = event.positionMs;
+        void autoDjEngine.seekActive(positionMs).then((result) => {
+          if (result.success) {
+            cueEndedGeneration = null;
+            sendToMain("player:event", {
+              type: "seek",
+              data: { position: positionMs },
+            });
+          }
+        });
+        return;
+      }
+      if (event.type === "SetVolume" && autoDjEngine.isEngineActive() && event.volume != null) {
+        if (0 <= event.volume && event.volume <= 1) {
+          autoDjEngine.setVolume(event.volume);
+          const status = autoDjEngine.getStatusMs();
+          sendToMain("player:event", { type: "status", data: status });
+        }
+        return;
+      }
+      if (event.type === "SetRate" && autoDjEngine.isEngineActive()) {
+        return;
+      }
       const inst = getPlayer();
       switch (event.type) {
         case "Play":
@@ -669,39 +773,38 @@ export const registerPlayerIpc = (): void => {
           inst.pause();
           break;
         case "Stop":
+          clearPlaybackTimeline();
+          abLoopRange = null;
           inst.stop();
           break;
         case "Seek":
           if (event.positionMs != null) {
-            const targetMs = event.positionMs;
-            sendToMain("player:event", { type: "seek", data: { position: targetMs } });
-            void inst.seek(targetMs / 1000).then(() => {
-              mediaService.setTimeline({
-                currentMs: targetMs,
-                totalMs: toMs(inst.getDuration()),
-                seeked: true,
-              });
-            });
+            void seekPlayback(event.positionMs, true)
+              .then((position) => {
+                if (position !== null) cueEndedGeneration = null;
+              })
+              .catch((error) => playerLog.warn("系统媒体跳转失败", error));
           }
           break;
         case "SetVolume":
           if (event.volume != null) {
             if (0 <= event.volume && event.volume <= 1) {
-              inst.setVolume(event.volume);
-              mediaService.setVolume(event.volume);
+              const actualVolume = inst.setVolume(event.volume);
+              mediaService.setVolume(actualVolume);
               sendToMain("player:event", {
                 type: "status",
                 data: {
                   state: inst.getStatus().state as PlayerState,
                   position: toDisplayPositionMs(toMs(inst.getPosition())),
                   duration: toDisplayDurationMs(toMs(inst.getDuration())),
-                  volume: event.volume,
+                  volume: actualVolume,
                   speed: inst.getSpeed(),
                   isFinished: false,
+                  bitPerfectActive: inst.getStatus().bitPerfectActive,
                 },
               });
             } else {
-              playerLog.warn(`无效的音量值: ${event.volume}`);
+              playerLog.warn(`Invalid volume value: ${event.volume}`);
             }
           }
           break;
@@ -710,7 +813,7 @@ export const registerPlayerIpc = (): void => {
             if (0.5 <= event.rate && event.rate <= 2.0) {
               inst.setSpeed(event.rate);
               mediaService.setRate(event.rate);
-              nowPlaying.onSpeedChange(event.rate);
+              nowPlaying.onSpeedChange(event.rate, toDisplayPositionMs(toMs(inst.getPosition())));
               sendToMain("player:event", {
                 type: "status",
                 data: {
@@ -720,10 +823,11 @@ export const registerPlayerIpc = (): void => {
                   volume: inst.getVolume(),
                   speed: event.rate,
                   isFinished: false,
+                  bitPerfectActive: inst.getStatus().bitPerfectActive,
                 },
               });
             } else {
-              playerLog.warn(`无效的播放速率值: ${event.rate}`);
+              playerLog.warn(`Invalid playback rate value: ${event.rate}`);
             }
           }
           break;
@@ -737,34 +841,56 @@ export const registerPlayerIpc = (): void => {
     } catch {}
   });
 
-  // 系统休眠唤醒后重建音频输出设备
+  powerMonitor.on("suspend", () => {
+    try {
+      if (autoDjEngine.isEngineActive()) {
+        autoDjEngine.pause();
+      } else {
+        getPlayer().pause();
+      }
+      playerLog.info("系统进入睡眠，已暂停播放");
+    } catch (error) {
+      playerLog.warn("睡眠时暂停播放失败:", error);
+    }
+  });
+
   const resumeHandler = async (): Promise<void> => {
     const inst = getPlayer();
-    // 延迟重试：系统唤醒后音频子系统可能需要时间恢复
     const MAX_RETRIES = 3;
     const RETRY_DELAYS = [500, 1500, 3000];
     for (let i = 0; i < MAX_RETRIES; i++) {
       await new Promise((r) => setTimeout(r, RETRY_DELAYS[i]));
       try {
         await inst.reinitOutput();
-        playerLog.info(`唤醒后重建音频输出成功（第 ${i + 1} 次尝试）`);
+        playerLog.info(`Rebuilt audio output after wake (attempt ${i + 1})`);
         return;
       } catch (error) {
-        playerLog.warn(`重建音频输出第 ${i + 1} 次失败:`, error);
+        playerLog.warn(`Failed to rebuild audio output on attempt ${i + 1}:`, error);
       }
     }
-    // 全部重试失败，销毁损坏的实例
-    playerLog.error("重建音频输出全部失败，销毁播放器实例");
+    playerLog.error("All audio-output rebuild attempts failed; destroying player instance");
     resetPlayer();
     stopDeviceMonitoring();
     const stoppedEvent = {
       type: "status",
-      data: { state: "stopped", position: 0, duration: 0, volume: 1, speed: 1, isFinished: false },
+      data: {
+        state: "stopped",
+        position: 0,
+        duration: 0,
+        volume: 1,
+        speed: 1,
+        isFinished: false,
+        bitPerfectActive: false,
+      },
     };
     sendToMain("player:event", stoppedEvent);
     wsBroadcast(stoppedEvent);
   };
   powerMonitor.on("resume", resumeHandler);
-  // 退出前停止设备监听
-  app.on("before-quit", stopDeviceMonitoring);
+  app.on("before-quit", () => {
+    stopDeviceMonitoring();
+    autoDjEngine.shutdownAutoDj();
+    shutdownPlayer();
+    releasePowerBlocker();
+  });
 };

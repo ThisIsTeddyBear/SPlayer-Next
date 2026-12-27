@@ -100,6 +100,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useData } from "vitepress";
+import {
+  PROJECT_RELEASES_URL as releasesUrl,
+  PROJECT_REPOSITORY_SLUG,
+} from "../../../shared/constants/project";
 import { DOWNLOAD_PAGE_COPY } from "../locales/downloadPage";
 import {
   parseDownloadAsset,
@@ -107,9 +111,6 @@ import {
   sortDownloadAssets,
   type DownloadAsset,
 } from "../utils/downloadAssets";
-
-const GITHUB_REPO = "SPlayer-Dev/SPlayer-Next";
-const releasesUrl = `https://github.com/${GITHUB_REPO}/releases`;
 
 interface Release {
   tag_name: string;
@@ -206,7 +207,7 @@ const detectEnvironment = (): void => {
 const fetchRelease = async (): Promise<void> => {
   try {
     const response = await fetch(
-      `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`,
+      `https://api.github.com/repos/${PROJECT_REPOSITORY_SLUG}/releases?per_page=30`,
     );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     releases.value = (await response.json()) as Release[];

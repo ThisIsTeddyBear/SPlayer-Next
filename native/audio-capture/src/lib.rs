@@ -32,7 +32,7 @@ pub struct JsCaptureConfig {
 
 #[napi(object)]
 pub struct JsCaptureEvent {
-    /// "level" | "done" | "error"
+    /// "level" | "snapshot" | "done" | "error"
     pub event_type: String,
     /// 8 kHz 单声道 f32 LE 原始字节（仅 done 事件，cancelled 时为 None）
     pub data: Option<Buffer>,
@@ -42,6 +42,8 @@ pub struct JsCaptureEvent {
     pub error: Option<String>,
     /// 错误码："unsupported" | "no-device" | "permission-denied" | "capture-failed"
     pub error_code: Option<String>,
+    /// snapshot 事件的 PCM 采样率
+    pub sample_rate: Option<u32>,
 }
 
 struct AudioCaptureSessionInner {
@@ -84,14 +86,20 @@ impl AudioCaptureSession {
         let source = match config.source.as_str() {
             "system" => CaptureSource::System,
             "microphone" => CaptureSource::Microphone,
-            other => return Err(napi::Error::from_reason(format!("未知采集来源: {other}"))),
+            other => {
+                return Err(napi::Error::from_reason(format!(
+                    "Unknown capture source: {other}"
+                )))
+            }
         };
         if !platform_supported() {
-            return Err(napi::Error::from_reason("当前平台不支持本机采集"));
+            return Err(napi::Error::from_reason(
+                "Native audio capture is not supported on this platform",
+            ));
         }
         let cfg = CaptureConfig {
             source,
-            duration_ms: config.duration_ms,
+            duration_ms: config.duration_ms.clamp(3_000, 12_000),
         };
         let tsfn = callback.build_threadsafe_function().build()?;
         let emitter: backend::CaptureEmitter = Arc::new(move |event: JsCaptureEvent| {
@@ -111,13 +119,29 @@ impl AudioCaptureSession {
             };
             match open_backend(&cfg, Arc::clone(&cancelled)) {
                 Ok(b) => {
-                    if cancelled.load(Ordering::Acquire) {
-                        b.cancel();
+                    {
+                        let mut active = backend.lock().unwrap();
+                        *active = Some(Arc::clone(&b));
+                        if cancelled.load(Ordering::Acquire) {
+                            b.cancel();
+                        }
                     }
-                    *backend.lock().unwrap() = Some(Arc::clone(&b));
                     sink.set_sample_rate(b.sample_rate());
-                    match b.run(&mut sink) {
-                        Ok(()) => sink.emit_done(b.is_cancelled()),
+                    let result = b.run(&mut sink);
+                    let was_cancelled = {
+                        let mut active = backend.lock().unwrap();
+                        if active
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &b))
+                        {
+                            drop(active.take());
+                        }
+                        b.is_cancelled()
+                    };
+                    // 在采集线程的 COM 公寓退出前释放采集接口和事件句柄。
+                    drop(b);
+                    match result {
+                        Ok(()) => sink.emit_done(was_cancelled),
                         Err(e) => sink.emit_error(e),
                     }
                 }

@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 
 /** 当前 schema 版本 */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 9;
 
 type TableInfoRow = { name: string };
 
@@ -50,6 +50,92 @@ export const migrate = (d: Database.Database): void => {
       d.exec("ALTER TABLE tracks ADD COLUMN cue_end_ms INTEGER");
     }
     v = 4;
+  }
+
+  if (v < 5) {
+    if (!hasColumn(d, "tracks", "isrc")) d.exec("ALTER TABLE tracks ADD COLUMN isrc TEXT");
+    v = 5;
+  }
+
+  if (v < 6) {
+    d.exec("DROP TABLE IF EXISTS lyric_romanization_cache");
+    v = 6;
+  }
+
+  if (v < 7) {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS lyric_romanization_cache (
+        lyric_text TEXT PRIMARY KEY,
+        romanization TEXT NOT NULL,
+        cached_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_lyric_romanization_cache_last_used
+        ON lyric_romanization_cache(last_used_at);
+    `);
+    v = 7;
+  }
+
+  if (v < 8) {
+    d.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+        id UNINDEXED,
+        title,
+        artist,
+        album,
+        tokenize = 'unicode61'
+      );
+      CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
+        INSERT INTO tracks_fts(id, title, artist, album)
+        VALUES (
+          new.id,
+          new.title,
+          COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(new.artists)), ''),
+          COALESCE(json_extract(new.album, '$.name'), '')
+        );
+      END;
+      CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
+        DELETE FROM tracks_fts WHERE id = old.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+        DELETE FROM tracks_fts WHERE id = old.id;
+        INSERT INTO tracks_fts(id, title, artist, album)
+        VALUES (
+          new.id,
+          new.title,
+          COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(new.artists)), ''),
+          COALESCE(json_extract(new.album, '$.name'), '')
+        );
+      END;
+    `);
+
+    const countRow = d.prepare("SELECT COUNT(*) as count FROM tracks_fts").get() as {
+      count: number;
+    };
+    if (countRow.count === 0) {
+      d.exec(`
+        INSERT INTO tracks_fts(id, title, artist, album)
+        SELECT
+          id,
+          title,
+          COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(artists)), ''),
+          COALESCE(json_extract(album, '$.name'), '')
+        FROM tracks;
+      `);
+    }
+    v = 8;
+  }
+
+  if (v < 9) {
+    d.exec(`
+      DELETE FROM tracks_fts;
+      INSERT INTO tracks_fts(id, title, artist, album)
+      SELECT id, title,
+        COALESCE((SELECT group_concat(json_extract(value, '$.name'), ' ') FROM json_each(artists)), ''),
+        COALESCE(json_extract(album, '$.name'), '')
+      FROM tracks;
+    `);
+    v = 9;
   }
 
   // 版本无关部分

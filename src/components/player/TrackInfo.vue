@@ -5,6 +5,7 @@ import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { navigateToArtist } from "@/utils/navigate";
 import { getValidArtists } from "@shared/utils/track";
+import { getLineText } from "@shared/utils/lyrics";
 
 withDefaults(
   defineProps<{
@@ -36,7 +37,7 @@ const currentBarLyric = computed(() => {
     return null;
   const currentMs = media.parsedLyric[media.lyricIndex]?.startTime ?? 0;
   const line = mainLines.value.findLast((l) => l.startTime <= currentMs) ?? mainLines.value[0];
-  const text = line.words.map((w) => w.word).join("");
+  const text = getLineText(line);
   return {
     key: `${line.startTime}:${text}`,
     text: line.translatedLyric ? `${text}（${line.translatedLyric}）` : text,
@@ -56,11 +57,11 @@ const isArtistLinkable = (artist: Artist): boolean => {
   <div class="flex items-center min-w-0" :class="compact ? 'gap-2' : 'gap-3'">
     <!-- 封面 -->
     <div
-      class="relative shrink-0 rounded-lg overflow-hidden cursor-pointer group"
+      class="relative shrink-0 rounded overflow-hidden cursor-pointer group"
       :class="compact ? 'size-10 shadow-sm' : 'size-14'"
       @click="isPlayerExpanded = true"
     >
-      <SImg :src="media.track?.cover" class="size-full" />
+      <PlaybackArtwork :src="media.track?.cover" :pending="status.trackLoading" class="size-full" />
       <div
         class="absolute inset-0 z-10 flex items-center justify-center bg-black/0 group-hover:bg-black/40 transition-colors duration-200"
       >

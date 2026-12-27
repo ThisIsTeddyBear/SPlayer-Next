@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
-import { dialog, ipcMain } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog } from "electron";
 import { store } from "@main/store";
 import type { ConfigPath } from "@main/store/types";
 import { systemLog } from "@main/utils/logger";
@@ -8,7 +9,6 @@ import {
   disable as disableMedia,
   reloadDiscordConfig,
 } from "@main/services/media";
-import { reloadConfig as reloadLastfmConfig } from "@main/services/lastfm";
 import {
   setNormalizationEnabled,
   setEqualizerEnabled,
@@ -28,12 +28,13 @@ import {
 } from "@main/window";
 import { broadcast } from "@main/utils/broadcast";
 import { isWin } from "@main/utils/config";
-import { startServer, stopServer } from "@main/server";
+import { startServer, stopServer, disconnectExternalClients } from "@main/server";
 import { startMcpServer, stopMcpServer } from "@main/services/mcp/http";
 import { setOrpheusProtocolRegistered } from "@main/services/orpheus";
 import { setTaskbarThumbnailEnabled } from "@main/services/thumbnail";
 import { applyChannelChange } from "@main/services/updater";
-import type { UpdateChannel } from "@shared/types/settings";
+import { UPDATE_CHANNELS, type UpdateChannel } from "@shared/types/settings";
+import { clearUserData } from "@main/services/dataReset";
 
 /**
  * 应用配置写入后的副作用
@@ -53,12 +54,6 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
     case "media.discord.showWhenPaused":
     case "media.discord.displayMode":
       reloadDiscordConfig();
-      break;
-    case "lastfm.enabled":
-    case "lastfm.scrobble":
-    case "lastfm.nowPlaying":
-    case "lastfm.loveSync":
-      reloadLastfmConfig();
       break;
     case "player.loudnessNormalization":
       setNormalizationEnabled(value as boolean);
@@ -83,6 +78,9 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
       break;
     case "externalApi.enabled":
       void (value ? startServer() : stopServer());
+      break;
+    case "externalApi.wsEnabled":
+      if (!value) disconnectExternalClients();
       break;
     case "mcp.enabled":
       void (value ? startMcpServer() : stopMcpServer());
@@ -135,20 +133,26 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
 export const registerConfigIpc = (): void => {
   ipcMain.handle("config:get", (_event, keyPath: string) => store.get(keyPath as ConfigPath));
   ipcMain.handle("config:set", (_event, keyPath: string, value: unknown) => {
-    if (
-      keyPath === "update.channel" &&
-      value !== "stable" &&
-      value !== "beta" &&
-      value !== "alpha"
-    ) {
-      throw new Error(`无效的更新通道: ${String(value)}`);
+    if (keyPath === "update.channel" && !UPDATE_CHANNELS.some((channel) => channel === value)) {
+      throw new Error(`Invalid update channel: ${String(value)}`);
     }
     const previous = store.get(keyPath as ConfigPath);
     store.set(keyPath, value);
+    try {
+      store.flushImmediate();
+    } catch (error) {
+      store.set(keyPath, previous);
+      throw error;
+    }
     applyConfigChange(keyPath, value, previous);
   });
   ipcMain.handle("config:getAll", () => store.store);
-  ipcMain.handle("config:reset", () => store.clear());
+  ipcMain.handle("config:clearAllData", () => clearUserData());
+  ipcMain.handle("config:reset", async () => {
+    await stopServer();
+    await stopMcpServer();
+    store.clear();
+  });
 
   /** 替换整盘配置 */
   ipcMain.handle("config:replaceAll", (_event, payload: unknown) => {
@@ -164,7 +168,7 @@ export const registerConfigIpc = (): void => {
     ): Promise<{ ok: boolean; reason?: "canceled" | "writeFailed" }> => {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
       const result = await dialog.showSaveDialog({
-        title: "导出设置备份",
+        title: "Export settings backup",
         defaultPath: `splayer-settings-${stamp}.json`,
         filters: [{ name: "JSON", extensions: ["json"] }],
       });
@@ -187,7 +191,7 @@ export const registerConfigIpc = (): void => {
       { ok: true; data: unknown } | { ok: false; reason: "canceled" | "readFailed" | "parseFailed" }
     > => {
       const result = await dialog.showOpenDialog({
-        title: "选择设置备份文件",
+        title: "Select settings backup file",
         filters: [{ name: "JSON", extensions: ["json"] }],
         properties: ["openFile"],
       });

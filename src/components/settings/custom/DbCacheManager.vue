@@ -7,7 +7,9 @@ import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 import IconLucideMic2 from "~icons/lucide/mic-2";
 import IconLucideFileText from "~icons/lucide/file-text";
 import IconLucideSearch from "~icons/lucide/search";
+import IconLucideLanguages from "~icons/lucide/languages";
 import IconLucideDatabase from "~icons/lucide/database";
+import IconLucideVideo from "~icons/lucide/video";
 import { useCacheStats } from "@/composables/useCacheStats";
 
 defineOptions({ inheritAttrs: false });
@@ -19,6 +21,8 @@ const iconMap: Record<string, Component> = {
   lyric: IconLucideMic2,
   lyricTTML: IconLucideFileText,
   lyricMatch: IconLucideSearch,
+  lyricRomanization: IconLucideLanguages,
+  companionVideoSync: IconLucideVideo,
 };
 
 const dbStats = computed(() => stats.value.filter((stat) => stat.kind === "db"));

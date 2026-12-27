@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
-import { LyricPlayer as CoreLyricPlayer } from "@applemusic-like-lyrics/core";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
+import { getLineRomaji, getLineText } from "@shared/utils/lyrics";
+import {
+  LyricPlayer as CoreLyricPlayer,
+  type LyricLineMouseEvent,
+} from "@applemusic-like-lyrics/core";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import { getCurrentTime } from "@/services/playback";
@@ -9,26 +14,29 @@ import "./renderer.css";
 
 const props = withDefaults(
   defineProps<{
-    /** 歌词行数据数组 */
+    /** Array of lyric lines */
     lyricLines: LyricLine[];
-    /** 是否正在播放（默认 true） */
+    /** Whether audio is currently playing */
     playing?: boolean;
-    /** 激活行在容器中的对齐位置 [0 ~ 1] */
+    /** Viewport alignment position of active line [0 ~ 1] */
     alignPosition?: number;
-    /** 逐字掩码渐变宽度比例 */
+    /** Word mask gradient fade width ratio */
     wordFadeWidth?: number;
-    /** 是否隐藏已播放行 */
+    /** Whether to hide passed lines */
     hidePassedLines?: boolean;
-    /** 是否启用逐行模糊效果 */
+    /** Whether to enable per-line blur effect */
     enableBlur?: boolean;
-    /** 是否显示翻译歌词 */
+    /** Whether to display translation lyrics */
     showTranslation?: boolean;
-    /** 是否显示逐行音译 */
+    /** Whether to display line-level romanization */
     showLineRomanization?: boolean;
-    /** 是否显示逐词音译 */
+    /** Whether to display word-level romanization */
     showWordRomanization?: boolean;
-    /** 挂载时的初始播放时间（毫秒） */
+    /** Initial playback time in milliseconds */
     initialTime?: number;
+    /** Whether user is currently selecting a line for timing sync */
+    syncPicking?: boolean;
+    compactCaption?: boolean;
   }>(),
   {
     playing: false,
@@ -40,11 +48,13 @@ const props = withDefaults(
     showLineRomanization: true,
     showWordRomanization: true,
     initialTime: 0,
+    syncPicking: false,
+    compactCaption: false,
   },
 );
 
 interface Emits {
-  /** 点击歌词行进行播放进度跳转 */
+  /** Triggered on lyric line click for playback seek */
   (e: "seek", timeMs: number): void;
 }
 
@@ -57,33 +67,54 @@ const wrapperRef = ref<HTMLDivElement | null>(null);
 const playerRef = ref<CoreLyricPlayer>();
 const bottomLineEl = ref<HTMLElement>();
 const clockInitialized = ref(false);
-// 播放器是否已初始化完成
+// Whether player has finished initialization
 const initialized = ref(false);
 const contentVisible = ref(false);
-// 父组件的冻结标志
+// Parent component freeze flag
 const isFrozen = ref(false);
-// 冻结期间缓存的待应用歌词
+// Buffered lyrics during freeze
 let pendingLyrics: LyricLine[] | null = null;
-// 页面隐藏状态的响应式跟踪
+let captionWindow:
+  | {
+      groups: CoreLyricPlayer["currentLyricGroups"];
+      element: HTMLElement | null;
+      start: number;
+      end: number;
+    }
+  | undefined;
+// Page visibility tracking
 const isPageHidden = ref(false);
-// 之前隐藏的标记，用于检测从隐藏恢复的时刻
+// Previous hidden flag to detect resume moment
 const isPreviousHidden = ref(false);
 
 const nextFrame = (): Promise<void> =>
   new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
-// 处理多语言显隐及音译偏好的本地高效清洗
+// Clean lyrics based on translation and romanization preferences
 const processedLyrics = computed(() => {
   if (!props.lyricLines) return [];
+  const wordTimed = props.lyricLines.some(hasLyricWordTiming);
   return props.lyricLines.map((line) => {
+    const hasWordRoman = line.words?.some((word) => Boolean(word.romanWord?.trim())) ?? false;
+    const showWordRomanForLine = props.showWordRomanization && hasWordRoman;
     const newLine = {
       ...line,
       translatedLyric: props.showTranslation ? line.translatedLyric : "",
-      romanLyric: props.showLineRomanization ? line.romanLyric : "",
+      romanLyric: props.showLineRomanization && !showWordRomanForLine ? line.romanLyric : "",
     };
+    // AMLL 以每行只有一个文本节点作为逐行歌词输入。
+    if (!wordTimed) {
+      const word = getLineText(line);
+      newLine.words = word ? [{ word, startTime: line.startTime, endTime: line.endTime }] : [];
+      if (showWordRomanForLine) newLine.romanLyric = getLineRomaji(line);
+      return newLine;
+    }
     if (line.words) {
       newLine.words = line.words.map((word) => {
         const newWord = { ...word };
+        if (word.endsWithSpace && !word.word.endsWith(" ")) {
+          newWord.word = word.word + " ";
+        }
         if (!props.showWordRomanization) {
           delete newWord.romanWord;
         }
@@ -94,18 +125,22 @@ const processedLyrics = computed(() => {
   });
 });
 
-// 行点击事件回调
-const handleLineClick = (e: Event) => {
-  const amllEvent = e as Event & { line?: { getLine: () => { startTime?: number } } };
+// Line click event handler
+const handleLineClick = (event: Event) => {
+  const amllEvent = event as LyricLineMouseEvent;
   const lineData = amllEvent.line?.getLine();
   if (lineData && typeof lineData.startTime === "number") {
     emit("seek", lineData.startTime);
-    playerRef.value?.setCurrentTime(lineData.startTime, true);
+    if (!props.syncPicking) playerRef.value?.setCurrentTime(lineData.startTime, true);
   }
 };
 
-// 为所有主歌词行设置 html lang 属性
+// Set html lang attribute on all main lyric lines
 const processLyricLanguage = (player = playerRef.value) => {
+  if (props.compactCaption) {
+    captionWindow?.element?.classList.remove("amll-compact-active");
+    captionWindow = undefined;
+  }
   const lyricGroups = player?.currentLyricGroups;
   if (!Array.isArray(lyricGroups) || lyricGroups.length === 0) return;
 
@@ -114,6 +149,10 @@ const processLyricLanguage = (player = playerRef.value) => {
       const lyricLine = line?.getLine();
       const lyricLineElement = line?.getElement();
       if (!lyricLine || !lyricLineElement) continue;
+      if (props.compactCaption && line === group.mainLine) {
+        lyricLineElement.classList.add("amll-compact-line");
+        lyricLineElement.parentElement?.classList.add("amll-compact-group");
+      }
 
       const lyricMainLineElement = lyricLineElement.firstChild;
       if (lyricMainLineElement instanceof HTMLElement) {
@@ -125,7 +164,43 @@ const processLyricLanguage = (player = playerRef.value) => {
   }
 };
 
-/** 同步播放器配置 */
+/** 紧凑视口只显示当前歌词组，保留引擎的入场位置和逐字动效。 */
+const updateCaptionGroup = (player: CoreLyricPlayer, time: number): void => {
+  const groups = player.currentLyricGroups;
+  if (
+    captionWindow &&
+    captionWindow.groups === groups &&
+    time >= captionWindow.start &&
+    time < captionWindow.end
+  ) {
+    return;
+  }
+
+  let element: HTMLElement | null = null;
+  let start = -Infinity;
+  let end = Infinity;
+  for (const group of groups) {
+    const line = group.mainLine.getLine();
+    if (time < line.startTime) {
+      end = line.startTime;
+      break;
+    }
+    if (time < line.endTime) {
+      element = group.mainLine.getElement().parentElement;
+      start = Math.max(start, line.startTime);
+      end = line.endTime;
+      break;
+    }
+    start = Math.max(start, line.endTime);
+  }
+  if (element !== captionWindow?.element) {
+    captionWindow?.element?.classList.remove("amll-compact-active");
+    element?.classList.add("amll-compact-active");
+  }
+  captionWindow = { groups, element, start, end };
+};
+
+/** Synchronize player configuration options */
 const syncPlayerOptions = (player = playerRef.value): void => {
   if (!player) return;
   player.setAlignPosition(props.alignPosition);
@@ -134,7 +209,7 @@ const syncPlayerOptions = (player = playerRef.value): void => {
   player.setHidePassedLines(props.hidePassedLines);
   player.setEnableBlur(props.enableBlur);
 
-  const useSpring = settings.lyric.useAMSpring;
+  const useSpring = settings.lyric.useAMSpring && !props.compactCaption;
   player.setEnableSpring(useSpring);
   player.setEnableScale(useSpring);
   player.setLinePosYSpringParams({
@@ -158,20 +233,18 @@ const { resume: resumeRaf, pause: pauseRaf } = useRafFn(
   { immediate: false },
 );
 
-// 页面隐藏时停止渲染循环，恢复时校准时间线
+// Stop render loop on page hide and calibrate timeline on restore
 const handleVisibility = () => {
   const hidden = document.hidden;
-  isPageHidden.value = hidden; // 更新响应式隐藏状态
+  isPageHidden.value = hidden;
   if (hidden) {
     pauseRaf();
     playerRef.value?.pause();
     isPreviousHidden.value = true;
   } else if (isPreviousHidden.value && !isFrozen.value && playerRef.value) {
-    // 从隐藏恢复：校准 Core 内部时钟到当前播放位置，避免逐词效果从头开始
     const currentTime = getCurrentTime() + status.lyricOffsetMs;
     playerRef.value.setCurrentTime(currentTime, true);
     isPreviousHidden.value = false;
-    // 恢复后根据当前状态决定 resume/pause（由 watchEffect 处理，这里只需确保 state sync）
   }
 };
 
@@ -196,7 +269,6 @@ onMounted(async () => {
   player.setOptimizeOptions({
     cleanUnintentionalOverlaps: settings.lyric.amllCleanUnintentionalOverlaps,
     tryAdvanceStartTime: settings.lyric.amllTryAdvanceStartTime,
-    convertExcessiveBackgroundLines: settings.lyric.amllConvertExcessiveBackgroundLines,
     syncMainAndBackgroundLines: settings.lyric.amllSyncMainAndBackgroundLines,
     normalizeSpaces: settings.lyric.amllNormalizeSpaces,
     resetLineTimestamps: settings.lyric.amllResetLineTimestamps,
@@ -224,7 +296,9 @@ onMounted(async () => {
     await nextFrame();
     if (playerRef.value !== player) return;
   }
-  player.setCurrentTime(getCurrentTime() + status.lyricOffsetMs, true);
+  const currentTime = getCurrentTime() + status.lyricOffsetMs;
+  player.setCurrentTime(currentTime, true);
+  if (props.compactCaption) updateCaptionGroup(player, currentTime);
   player.update(0);
   initialized.value = true;
   contentVisible.value = true;
@@ -243,12 +317,11 @@ onUnmounted(() => {
   }
 });
 
-// 同步播放/冻结状态到 Core 及渲染循环
+// Synchronize play and freeze state with Core and render loop
 watchEffect(() => {
   const player = playerRef.value;
   if (!player || !initialized.value) return;
 
-  // 首次运行时校准一次（避免重复）
   if (!clockInitialized.value) {
     player.update(0);
     clockInitialized.value = true;
@@ -256,10 +329,9 @@ watchEffect(() => {
 
   const playing = props.playing;
   const frozen = isFrozen.value;
-  const hidden = isPageHidden.value; // 使用响应式隐藏状态
+  const hidden = isPageHidden.value;
 
   if (!frozen && !hidden) {
-    // 只要未冻结且可见，就持续运行 RAF 维持渲染（即使暂停也要保持画面）
     resumeRaf();
     if (playing) {
       player.resume();
@@ -291,7 +363,6 @@ watch(
   () => syncPlayerOptions(),
 );
 
-// 监听处理完的歌词数据变动
 watch(processedLyrics, (newLyrics) => {
   if (!playerRef.value) return;
   if (!initialized.value || isFrozen.value) {
@@ -303,12 +374,10 @@ watch(processedLyrics, (newLyrics) => {
   }
 });
 
-// 监听歌词优化配置变动并更新 Core
 watch(
   () => ({
     cleanUnintentionalOverlaps: settings.lyric.amllCleanUnintentionalOverlaps,
     tryAdvanceStartTime: settings.lyric.amllTryAdvanceStartTime,
-    convertExcessiveBackgroundLines: settings.lyric.amllConvertExcessiveBackgroundLines,
     syncMainAndBackgroundLines: settings.lyric.amllSyncMainAndBackgroundLines,
     normalizeSpaces: settings.lyric.amllNormalizeSpaces,
     resetLineTimestamps: settings.lyric.amllResetLineTimestamps,
@@ -317,25 +386,23 @@ watch(
     if (!playerRef.value) return;
     playerRef.value.setOptimizeOptions(options);
     if (processedLyrics.value.length > 0 && !isFrozen.value) {
-      const currentTime = getCurrentTime() + status.lyricOffsetMs;
-      playerRef.value.setLyricLines(processedLyrics.value, currentTime);
       processLyricLanguage();
     }
   },
   { deep: true },
 );
 
-// 主播放器事件驱动的时间同步接口
 const setCurrentTime = (time: number, isSeek?: boolean) => {
-  playerRef.value?.setCurrentTime(time, isSeek);
+  const player = playerRef.value;
+  if (!player) return;
+  player.setCurrentTime(time, isSeek);
+  if (props.compactCaption) updateCaptionGroup(player, time);
 };
 
-// 隐藏界面或休眠时调用
 const freeze = () => {
   isFrozen.value = true;
 };
 
-// 恢复播放和滚动测量
 const resume = () => {
   if (!initialized.value) {
     isFrozen.value = false;

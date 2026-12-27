@@ -2,7 +2,8 @@ import type { MediaInfo, PlaybackContext, Track, TrackDetail } from "@shared/typ
 import type { LyricData, LyricFormat, LyricInput, LyricLine } from "@shared/types/lyrics";
 import { findLyricIndex } from "@shared/utils/lyric";
 import { useSettingsStore } from "@/stores/settings";
-import { watchLyricPreference } from "@/services/lyric/loader";
+import { useLibraryStore } from "@/stores/library";
+import { cancelLyricLoad, watchLyricPreference } from "@/services/lyric/loader";
 import { parseLyric } from "@/utils/lyric/parse";
 import { applyLyricLanguages } from "@/utils/lyric/language";
 import { extractLyricAuthors } from "@/utils/lyric/author";
@@ -10,41 +11,31 @@ import { applyLyricExclude } from "@/utils/lyric/lyricStripper";
 import { normalizeLyricLines } from "@/utils/lyric/normalize";
 import { applyProfanityUncensor } from "@/utils/preset/profanity";
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
+import { applyGeneratedRomanization, collectMissingRomanization } from "@/utils/lyric/romanization";
 
 export const useMediaStore = defineStore("media", () => {
   watchLyricPreference();
 
-  /** 当前歌曲轻量信息 */
   const track = shallowRef<Track | null>(null);
 
-  /** 当前播放的来源上下文 */
   const playbackContext = shallowRef<PlaybackContext>();
 
-  /** 当前歌曲详细信息 */
   const detail = shallowRef<TrackDetail | null>(null);
 
-  /** 当前选中的歌词数据 */
   const activeLyric = ref<LyricData>(null);
 
-  /** 当前歌词原始内容 */
   const lyricContent = ref<LyricInput | null>(null);
 
-  /** 歌词是否正在加载 */
   const lyricLoading = ref(false);
 
-  /** 当前歌词行索引，-1 表示无匹配 */
   const lyricIndex = ref(-1);
 
-  /** 当前歌词格式 */
   const lyricFormat = computed((): LyricFormat | null => activeLyric.value?.format ?? null);
-
-  /** 当前歌词解析结果 */
   const parsedLyric = shallowRef<LyricLine[]>([]);
 
-  /** 当前歌词文件制作者列表 */
-  const lyricAuthors = ref<string[]>([]);
+  const lyricSyncPicking = ref(false);
 
-  /** 同步当前歌词源到主进程 */
+  const lyricAuthors = ref<string[]>([]);
   const syncToMain = (): void => {
     try {
       const payload = {
@@ -57,40 +48,34 @@ export const useMediaStore = defineStore("media", () => {
       console.error("[media] syncToMain failed", error);
     }
   };
-
   /**
-   * 更新 track
-   * @param newTrack - 新的歌曲信息
-   * @param newDetail - 新的歌曲详细信息；省略则保留现有 detail
    */
   const setTrack = (newTrack: Track, newDetail?: TrackDetail): void => {
-    track.value = newTrack;
-    if (newDetail) detail.value = newDetail;
+    // 旧队列项可能缺少扫描时已缓存的缩略图。
+    const cover =
+      newTrack.source === "local" && !newTrack.cover
+        ? useLibraryStore().tracks.find(({ id }) => id === newTrack.id)?.cover
+        : undefined;
+    track.value = cover ? { ...newTrack, cover } : newTrack;
+    detail.value = newDetail ?? null;
   };
 
   /**
-   * 更新当前播放的来源上下文
-   * @param context - 播放来源上下文
    */
   const setPlaybackContext = (context?: PlaybackContext): void => {
     playbackContext.value = context;
   };
-
   /**
-   * 把 audio-engine 解析出的元数据合并到当前 Track 上
-   * 保留身份字段（id/source/serverId/originalId/platform/path）
-   * 对未设置/空值的展示字段做兜底填充（duration/quality）
-   * streaming 源的 cover/title/artist/album 已经是服务器返回的权威值，绝不被引擎覆盖
    */
   const enrichTrack = (info: MediaInfo, newDetail?: TrackDetail): void => {
     if (!track.value) return;
     const isStreaming = track.value.source === "streaming";
-    // 标题为文件名去后缀派生（如拖拽播放）时，让位给引擎提取的内嵌标签标题
     const fileName = track.value.path?.split(/[\\/]/).pop() ?? "";
     const stem = fileName.replace(/\.[^.]+$/, "");
     const hasExplicitTitle = !!track.value.title && track.value.title !== stem;
     const hasExplicitArtists = track.value.artists && track.value.artists.length > 0;
-    track.value = {
+    const previous = track.value;
+    const enriched = {
       ...track.value,
       title: hasExplicitTitle ? track.value.title : info.title || track.value.title,
       artists: hasExplicitArtists
@@ -101,15 +86,27 @@ export const useMediaStore = defineStore("media", () => {
       album: track.value.album ?? info.album,
       duration: track.value.duration > 0 ? track.value.duration : info.duration,
       cover: isStreaming ? track.value.cover : (track.value.cover ?? info.cover),
-      quality: track.value.quality ?? info.quality,
+      quality: info.quality ?? track.value.quality,
     };
+    // 解码结果通常与扫描信息相同，保留引用可避免每次播放都重写整个队列。
+    const quality = enriched.quality;
+    if (
+      previous.title !== enriched.title ||
+      previous.artists !== enriched.artists ||
+      previous.album !== enriched.album ||
+      previous.duration !== enriched.duration ||
+      previous.cover !== enriched.cover ||
+      previous.quality?.sampleRate !== quality?.sampleRate ||
+      previous.quality?.channels !== quality?.channels ||
+      previous.quality?.bitsPerSample !== quality?.bitsPerSample ||
+      previous.quality?.bitRate !== quality?.bitRate ||
+      previous.quality?.codec !== quality?.codec
+    ) {
+      track.value = enriched;
+    }
     if (newDetail) detail.value = newDetail;
   };
-
   /**
-   * 兜底封面：当前 track 无封面时把插件命中的远端 URL 填进去
-   * 同时写 cover 与 coverOriginal，使全屏大图与背景/取色一并补上；已有封面不覆盖
-   * @param url - 封面图片 URL
    */
   const patchCover = (url: string): void => {
     if (!track.value) return;
@@ -121,21 +118,66 @@ export const useMediaStore = defineStore("media", () => {
     };
   };
 
-  /** 重置歌词状态 */
+  let transformToken = 0;
+  let cjkTransformPromise: Promise<void> = Promise.resolve();
+  let romanizationRequestId = 0;
+  let romanizationResult: LyricLine[] | null = null;
+
+  /**
+   * 为没有内嵌转写的当前歌词补全 Google Translate 罗马音。
+   * @param lines - 发起请求时的歌词
+   * @param requestId - 当前请求编号
+   */
+  const fillMissingRomanization = async (lines: LyricLine[], requestId: number): Promise<void> => {
+    await cjkTransformPromise;
+    if (requestId !== romanizationRequestId || parsedLyric.value !== lines) return;
+
+    const missing = collectMissingRomanization(lines);
+    if (missing.length === 0) return;
+
+    try {
+      const readings = await window.api.lyrics.romanize(missing);
+      if (requestId !== romanizationRequestId || parsedLyric.value !== lines) return;
+
+      const enriched = applyGeneratedRomanization(lines, readings);
+      if (enriched !== lines) {
+        romanizationResult = enriched;
+        parsedLyric.value = enriched;
+        syncToMain();
+      }
+    } catch (error) {
+      console.warn("[media] lyric romanization failed", error);
+    }
+  };
+
+  watch(
+    [parsedLyric, () => useSettingsStore().lyric.showRomanization],
+    ([lines, visible], [, wasVisible]) => {
+      const ownResult = lines === romanizationResult;
+      romanizationResult = null;
+      if (ownResult && visible === wasVisible) return;
+
+      const requestId = ++romanizationRequestId;
+      if (visible && lines.length > 0) void fillMissingRomanization(lines, requestId);
+    },
+    { flush: "post" },
+  );
+
   const resetLyricState = (): void => {
+    ++transformToken;
+    ++romanizationRequestId;
+    cjkTransformPromise = Promise.resolve();
+
     activeLyric.value = null;
     lyricContent.value = null;
     parsedLyric.value = [];
     lyricAuthors.value = [];
     lyricIndex.value = -1;
+    lyricSyncPicking.value = false;
     lyricLoading.value = true;
     syncToMain();
   };
 
-  /** 简繁转换竞态 token */
-  let transformToken = 0;
-
-  // 监听简繁转换及强迫症设置变化并重新解析当前歌词
   watch(
     () => [useSettingsStore().lyric.cjkTransform, useSettingsStore().preset.uncensorProfanity],
     () => {
@@ -144,13 +186,13 @@ export const useMediaStore = defineStore("media", () => {
       }
     },
   );
-
   /**
-   * 原子写入歌词
-   * @param source - 歌词源
-   * @param input - 主歌词 + 可选翻译 / 音译；传 null 即清空
    */
   const setLyric = (source: LyricData, input: LyricInput | null): void => {
+    const cjkToken = ++transformToken;
+    ++romanizationRequestId;
+    cjkTransformPromise = Promise.resolve();
+
     let nextLines: LyricLine[] = [];
     const settings = useSettingsStore();
     if (source && input) {
@@ -170,51 +212,56 @@ export const useMediaStore = defineStore("media", () => {
         nextLines = [];
       }
     }
-    // 解析后无有效行视作无歌词
     const hasContent = nextLines.length > 0;
     activeLyric.value = hasContent ? source : null;
     lyricContent.value = hasContent ? input : null;
     parsedLyric.value = nextLines;
+    lyricSyncPicking.value = false;
     lyricAuthors.value =
       hasContent && source && input ? extractLyricAuthors(input.content, source.format) : [];
     lyricIndex.value = -1;
     lyricLoading.value = false;
     syncToMain();
 
-    // 应用 OpenCC 简繁转换
     const cjkMode = settings.lyric.cjkTransform;
     if (hasContent && cjkMode && cjkMode !== "none") {
-      const token = ++transformToken;
-      applyLyricCjkTransform(nextLines, cjkMode).then((transformed) => {
-        if (token !== transformToken) return;
-        parsedLyric.value = transformed;
-        syncToMain();
-      });
+      cjkTransformPromise = applyLyricCjkTransform(nextLines, cjkMode)
+        .then((transformed) => {
+          if (cjkToken !== transformToken) return;
+
+          parsedLyric.value = transformed;
+          syncToMain();
+        })
+        .catch((error) => {
+          console.error("[media] CJK transform failed", error);
+        });
     }
   };
 
   /**
-   * 根据播放时间更新歌词行索引
-   * @param time - 播放时间
    */
   const updateLyricIndex = (time: number): void => {
     lyricIndex.value = findLyricIndex(parsedLyric.value, time, lyricIndex.value);
   };
 
-  /** 清空所有状态 */
   const clear = (): void => {
+    cancelLyricLoad();
+    ++transformToken;
+    ++romanizationRequestId;
+    cjkTransformPromise = Promise.resolve();
+
     track.value = null;
     playbackContext.value = undefined;
     detail.value = null;
     activeLyric.value = null;
     lyricContent.value = null;
     parsedLyric.value = [];
+    lyricSyncPicking.value = false;
     lyricAuthors.value = [];
     lyricLoading.value = false;
     lyricIndex.value = -1;
     syncToMain();
   };
-
   return {
     track,
     playbackContext,
@@ -223,6 +270,7 @@ export const useMediaStore = defineStore("media", () => {
     lyricContent,
     lyricFormat,
     parsedLyric,
+    lyricSyncPicking,
     lyricAuthors,
     lyricLoading,
     lyricIndex,

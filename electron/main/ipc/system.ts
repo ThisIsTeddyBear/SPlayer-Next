@@ -1,4 +1,5 @@
-import { app, ipcMain, shell } from "electron";
+import { ipcMain } from "./trusted";
+import { app, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, basename } from "node:path";
@@ -89,10 +90,19 @@ export const registerSystemIpc = (): void => {
   // 用于 canvas 取色等需要绕过跨域 tainted 的场景；限定 image/* 响应
   ipcMain.handle("system:fetchRemoteBytes", async (_event, url: string) => {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
-      return { success: false, error: "无效的 URL" };
+      return { success: false, error: "Invalid URL" };
     }
     const buf = await fetchBytes(url, { requireImage: true });
     return { success: true, data: buf };
+  });
+
+  ipcMain.handle("system:fetchImageBytes", async (_event, url: string) => {
+    if (typeof url !== "string" || !/^(https?|cache|streaming-cover):\/\//i.test(url)) {
+      return { success: false, error: "Invalid image URL" };
+    }
+    const data = await fetchBytes(url, { requireImage: true });
+    if (!data) return { success: false, error: "Failed to fetch image" };
+    return { success: true, data };
   });
 
   // 保存文件到下载目录

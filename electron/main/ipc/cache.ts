@@ -1,4 +1,5 @@
-import { dialog, ipcMain } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { existsSync, type Dirent } from "node:fs";
@@ -15,6 +16,8 @@ import { getDb } from "@main/database";
 import { clearLyricCache } from "@main/database/lyricCache";
 import { clearLyricTtmlCache } from "@main/database/lyricTtmlCache";
 import { clearLyricMatchCache } from "@main/database/lyricMatchCache";
+import { clearLyricRomanizationCache } from "@main/database/lyricRomanizationCache";
+import { clearCompanionVideoCache } from "@main/database/companionVideoCache";
 import * as songCache from "@main/services/songCache";
 import type { TrackSource } from "@shared/types/player";
 import { systemLog } from "@main/utils/logger";
@@ -22,7 +25,15 @@ import { defaultCacheDir } from "@main/utils/paths";
 
 /** 已知的缓存类别 */
 export type CacheCategory =
-  "covers" | "artists" | "backgrounds" | "songs" | "lyric" | "lyricTTML" | "lyricMatch";
+  | "covers"
+  | "artists"
+  | "backgrounds"
+  | "songs"
+  | "lyric"
+  | "lyricTTML"
+  | "lyricMatch"
+  | "lyricRomanization"
+  | "companionVideoSync";
 
 /** 缓存介质 */
 export type CacheKind = "file" | "db";
@@ -157,6 +168,20 @@ const categoryHandlers: Record<
     size: () => tableSize("lyric_match_cache", ["fingerprint", "platform_id", "extra"]),
     clear: clearLyricMatchCache,
   },
+  lyricRomanization: {
+    kind: "db",
+    path: () => "lyric_romanization_cache",
+    size: () => tableSize("lyric_romanization_cache", ["lyric_text", "romanization"]),
+    clear: clearLyricRomanizationCache,
+  },
+  companionVideoSync: {
+    kind: "db",
+    path: () => "companion_video_cache, companion_video_framing_cache",
+    size: () =>
+      tableSize("companion_video_cache", ["pair_key", "file_versions", "segments"]) +
+      tableSize("companion_video_framing_cache", ["video_key", "file_version", "framing"]),
+    clear: clearCompanionVideoCache,
+  },
 };
 
 /**
@@ -214,7 +239,7 @@ export const registerCacheIpc = (): void => {
     async (): Promise<{ ok: boolean; dir: string; reason?: "canceled" | "notEmpty" }> => {
       const current = getAppCacheDir();
       const result = await dialog.showOpenDialog({
-        title: "选择缓存目录",
+        title: "Select cache directory",
         properties: ["openDirectory", "createDirectory"],
       });
       if (result.canceled || result.filePaths.length === 0) {

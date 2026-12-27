@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import type { LyricLine } from "@shared/types/lyrics";
 import { getWordSweepProgress } from "@shared/utils/lyricSync";
-import { getNowPlayingCurrentMs } from "@windows/shared/composables/useNowPlayingSync";
+import {
+  getNowPlayingCurrentMs,
+  useNowPlayingFrame,
+} from "@windows/shared/composables/useNowPlayingSync";
+import { getLineText, getWordText } from "@shared/utils/lyrics";
 
 const props = withDefaults(
   defineProps<{
@@ -14,7 +18,7 @@ const props = withDefaults(
 );
 
 const useKaraoke = computed(() => props.wordByWord && !!props.line);
-const plainText = computed(() => props.text ?? props.line?.words.map((w) => w.word).join("") ?? "");
+const plainText = computed(() => props.text ?? getLineText(props.line));
 
 const wrapperRef = ref<HTMLElement | null>(null);
 const contentRef = ref<HTMLElement | null>(null);
@@ -76,7 +80,6 @@ const setWordRef = (el: Element | { $el?: Element } | null, index: number): void
 };
 
 let resizeObserver: ResizeObserver | null = null;
-let rafId = 0;
 let lastTransform = "";
 let lastWordProgress: string[] = [];
 
@@ -108,8 +111,6 @@ const renderFrame = (): void => {
       }
     }
   }
-
-  rafId = requestAnimationFrame(renderFrame);
 };
 
 watch(
@@ -129,14 +130,11 @@ onMounted(() => {
   if (wrapperRef.value) resizeObserver.observe(wrapperRef.value);
   if (contentRef.value) resizeObserver.observe(contentRef.value);
   measure();
-  rafId = requestAnimationFrame(renderFrame);
 });
 
+useNowPlayingFrame(renderFrame);
+
 onBeforeUnmount(() => {
-  if (rafId !== 0) {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
   resizeObserver?.disconnect();
   resizeObserver = null;
 });
@@ -157,7 +155,7 @@ onBeforeUnmount(() => {
           :ref="(el) => setWordRef(el, i)"
           class="tb-word"
         >
-          {{ word.word }}
+          {{ getWordText(word) }}
         </span>
       </template>
       <span v-else>{{ plainText }}</span>

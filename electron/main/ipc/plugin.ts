@@ -7,12 +7,12 @@
  * 并订阅 `plugin:status` 广播以更新 UI。
  */
 
-import { ipcMain, dialog } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog } from "electron";
 import type { PluginInfo } from "@shared/types/plugin";
 import { pluginRegistry } from "@main/plugins/registry";
 import { resolveUrl, invokeMenu } from "@main/plugins/router";
-import { matchLyric, matchCover } from "@main/plugins/metadata";
-import { fetchScript, fetchMarket } from "@main/plugins/net";
+import { fetchScript } from "@main/plugins/net";
 import { broadcast } from "@main/utils/broadcast";
 import { coreLog } from "@main/utils/logger";
 
@@ -36,7 +36,7 @@ export const registerPluginIpc = (): void => {
   // 注意：不要把主窗口作为 parent 传入，frameless 窗口 + 模态对话框会在 Windows 上卡死主窗
   ipcMain.handle("plugin:pickAndInstall", async () => {
     const res = await dialog.showOpenDialog({
-      title: "选择插件脚本",
+      title: "Select plugin script",
       filters: [{ name: "Plugin Script", extensions: ["js"] }],
       properties: ["openFile"],
     });
@@ -54,15 +54,6 @@ export const registerPluginIpc = (): void => {
   });
 
   // 拉取插件市场索引
-  ipcMain.handle("plugin:market", async () => {
-    try {
-      return { ok: true, plugins: await fetchMarket() };
-    } catch (err) {
-      coreLog.warn("[plugin] market fetch failed:", err);
-      return { ok: false, plugins: [], error: err instanceof Error ? err.message : String(err) };
-    }
-  });
-
   // 从远端 URL 下载并安装
   ipcMain.handle("plugin:installFromUrl", async (_evt, url: string) => {
     try {
@@ -142,18 +133,6 @@ export const registerPluginIpc = (): void => {
       coreLog.warn("[plugin] invokeMenu failed:", err);
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  });
-
-  // 插件兜底匹配歌词：内置三平台拿不到时由渲染端逐个插件源调用
-  ipcMain.handle("plugin:matchLyric", async (_evt, args) => {
-    const data = await matchLyric(args);
-    return data ? { ok: true, data } : { ok: false };
-  });
-
-  // 插件兜底匹配封面：曲目无封面时由渲染端逐个插件源调用
-  ipcMain.handle("plugin:matchCover", async (_evt, args) => {
-    const data = await matchCover(args);
-    return data ? { ok: true, data } : { ok: false };
   });
 
   // 状态变化广播

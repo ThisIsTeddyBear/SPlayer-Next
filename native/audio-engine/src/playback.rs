@@ -2,17 +2,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use cpal::traits::StreamTrait;
 use tracing::warn;
 
-use crate::audio_output::AudioOutput;
+use crate::audio_output::{AudioOutput, OutputStream};
 use crate::error::{AudioErrorKind, AudioResultExt};
 use crate::source::DecoderSource;
 
 /// 平台统一的播放控制句柄：持有一条独立的 `cpal::Stream`。
 /// 每次加载/seek 由 `attach` 创建，播放期间音量与停止通过原子标志与实时回调通信。
 pub struct PlaybackHandle {
-    stream: cpal::Stream,
+    stream: OutputStream,
     volume: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
 }
@@ -32,7 +31,7 @@ impl PlaybackHandle {
         if !paused {
             stream
                 .play()
-                .context("启动音频输出失败")
+                .context("Failed to start audio output")
                 .with_audio_kind(AudioErrorKind::Device)?;
         }
         Ok(Self {
@@ -42,24 +41,30 @@ impl PlaybackHandle {
         })
     }
 
-    pub fn play(&self) {
-        if let Err(error) = self.stream.play() {
-            warn!(%error, "恢复音频输出失败");
-        }
+    pub fn play(&self) -> Result<()> {
+        self.stream
+            .play()
+            .context("Failed to resume audio output")
+            .with_audio_kind(AudioErrorKind::Device)
     }
 
     pub fn pause(&self) {
         if let Err(error) = self.stream.pause() {
-            warn!(%error, "暂停音频输出失败");
+            warn!(%error, "Failed to pause audio output");
         }
     }
 
     /// 停止播放：实时回调转入静音填充，随句柄销毁释放输出流
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.stream.stop();
     }
 
     pub fn set_volume(&self, volume: f32) {
         self.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
 }

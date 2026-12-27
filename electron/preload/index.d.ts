@@ -1,4 +1,3 @@
-import { ElectronAPI } from "@electron-toolkit/preload";
 import { PlayerApi, TrackSource } from "@shared/types/player";
 import {
   ConfigApi,
@@ -27,18 +26,18 @@ import { LastfmApi } from "@shared/types/lastfm";
 import { IpcResponse } from "@shared/types/player";
 import { StatsApi } from "@shared/types/stats";
 import { UpdateApi } from "@shared/types/update";
-import { CloudUploadApi } from "@shared/types/cloudUpload";
-import { CommentsApi } from "@shared/types/comment";
 import { AiModelApi } from "@shared/types/ai";
 import { PlaylistApi } from "@shared/types/playlist";
 import { OpenccApi } from "@shared/types/opencc";
+import { AutoDjApi } from "@shared/types/autoDj";
 
 declare global {
   interface Window {
-    electron: ElectronAPI;
+    electron: { process: { versions: Record<string, string> } };
     api: {
       config: ConfigApi;
       player: PlayerApi;
+      autoDj: AutoDjApi;
       system: {
         installType: "nsis" | "portable" | "appx" | "dmg" | "appimage";
         platform: NodeJS.Platform;
@@ -58,6 +57,7 @@ declare global {
         ) => () => void;
         listFonts: () => Promise<string[]>;
         fetchRemoteBytes: (url: string) => Promise<IpcResponse<Buffer | null>>;
+        fetchImageBytes: (url: string) => Promise<IpcResponse<Buffer | null>>;
         saveFile: (
           data: ArrayBuffer,
           fileName: string,
@@ -79,10 +79,8 @@ declare global {
       nowPlaying: NowPlayingApi;
       plugins: PluginsApi;
       apis: ApisApi;
-      cloud: CloudUploadApi;
       lyrics: LyricsApi;
       opencc: OpenccApi;
-      comments: CommentsApi;
       download: DownloadApi;
       theme: {
         pickBackgroundImage: () => Promise<string | null>;
@@ -111,6 +109,8 @@ declare global {
       recognition: RecognitionApi;
       lastfm: LastfmApi;
       externalApi: {
+        getAccessKey: () => Promise<string>;
+        rotateAccessKey: () => Promise<void>;
         restart: () => Promise<ExternalApiStatus>;
         getStatus: () => Promise<ExternalApiStatus>;
         onStatus: (callback: (status: ExternalApiStatus) => void) => () => void;

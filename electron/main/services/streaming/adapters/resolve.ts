@@ -26,6 +26,12 @@ export const invalidateStreamingSession = (serverId: string): void => {
   pendingLogins.delete(serverId);
 };
 
+/** 清空全部鉴权状态，迟到登录结果无法重新进入缓存。 */
+export const clearStreamingSessions = (): void => {
+  sessionCache.clear();
+  pendingLogins.clear();
+};
+
 export interface ResolvedStreamingAdapter {
   config: StreamingRuntimeConfig;
   adapter: StreamingAdapter;
@@ -85,5 +91,5 @@ export const resolveStreamingAdapter = async (
     const session = await getSession(config);
     return { config: { ...config, ...session }, adapter: jellyfinAdapter };
   }
-  throw new Error(`不支持的服务器类型: ${config.type}`);
+  throw new Error(`Unsupported server type: ${config.type}`);
 };

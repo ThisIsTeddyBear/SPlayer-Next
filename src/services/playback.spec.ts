@@ -23,6 +23,19 @@ describe("playback", () => {
     expect(playback.getCurrentTime()).toBe(5_000);
   });
 
+  it("未知总时长的音源仍然插值并在暂停时冻结", () => {
+    playback.setDuration(0);
+    playback.setCurrentTime(1_000, { force: true });
+    playback.setPlaying(true);
+
+    now = 500;
+    expect(playback.getCurrentTime()).toBe(1_500);
+
+    playback.setPlaying(false);
+    now = 2_000;
+    expect(playback.getCurrentTime()).toBe(1_500);
+  });
+
   it("切换播放状态后的首个位置推送执行强制重锚", () => {
     playback.setDuration(10_000);
     playback.setCurrentTime(1_000, { force: true });

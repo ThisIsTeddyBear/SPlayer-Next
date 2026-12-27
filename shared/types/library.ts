@@ -1,5 +1,12 @@
 import type { IpcResponse, Track } from "./player";
-import type { TrackTags, TagEditRequest, TagWriteOutcome } from "./tagEditor";
+import type {
+  MetadataCandidate,
+  MetadataCandidateDetail,
+  MetadataSearchQuery,
+  TrackTags,
+  TagEditRequest,
+  TagWriteOutcome,
+} from "./tagEditor";
 
 /** 专辑聚合项 */
 export interface AlbumSummary {
@@ -45,6 +52,10 @@ export interface LibraryApi {
   getAlbums: () => Promise<IpcResponse<AlbumSummary[]>>;
   /** 获取歌手聚合列表 */
   getArtists: () => Promise<IpcResponse<ArtistSummary[]>>;
+  /** 预取本地歌手头像 */
+  prefetchArtistImages: (artistNames: string[]) => Promise<IpcResponse<Record<string, string>>>;
+  /** 订阅逐项完成的歌手头像 */
+  onArtistImage: (callback: (value: { artistName: string; image: string }) => void) => () => void;
   /** 获取某专辑下的全部曲目 */
   getAlbumTracks: (albumName: string) => Promise<IpcResponse<Track[]>>;
   /** 获取某歌手的全部曲目 */
@@ -68,17 +79,24 @@ export interface LibraryApi {
   /** 获取已配置的扫描目录 */
   getScanDirs: () => Promise<IpcResponse<string[]>>;
   /** 删除曲目文件并从数据库移除 */
-  deleteTracks: (paths: string[]) => Promise<IpcResponse<{ deleted: number; failed: number }>>;
+  deleteTracks: (paths: string[]) => Promise<
+    IpcResponse<{
+      deleted: number;
+      failed: number;
+      deletedPaths: string[];
+    }>
+  >;
   /** 读取本地文件的可编辑标签 */
   readTags: (path: string) => Promise<IpcResponse<TrackTags>>;
   /** 批量写入文件标签 */
   writeTags: (edits: TagEditRequest[]) => Promise<IpcResponse<TagWriteOutcome[]>>;
   /** 弹出文件选择器，选择封面图片（返回路径与预览 dataUrl） */
   pickCoverImage: () => Promise<IpcResponse<{ path: string; dataUrl: string }>>;
-  /** 获取本地歌手头像 */
-  fetchArtistAvatar: (artistName: string) => Promise<IpcResponse<string | null>>;
-  /** 批量预取歌手头像 */
-  prefetchArtistAvatars: (artistNames: string[]) => Promise<IpcResponse<Record<string, string>>>;
+  searchMetadata: (query: MetadataSearchQuery) => Promise<IpcResponse<MetadataCandidate[]>>;
+  getMetadataDetail: (
+    provider: MetadataSearchQuery["provider"],
+    id: string,
+  ) => Promise<IpcResponse<MetadataCandidateDetail>>;
   /** 订阅扫描进度事件 */
   onScanProgress: (callback: (progress: ScanProgress) => void) => () => void;
 }

@@ -116,14 +116,18 @@ export const useMultiSelect = (items: Ref<Track[]>, options: MultiSelectOptions)
 
   const confirmDelete = async (): Promise<void> => {
     const tracks = pendingDeleteTracks.value;
-    const ids = tracks.map((track) => track.id);
+    let ids = tracks.map((track) => track.id);
     try {
       if (pendingDeleteAction.value === "file") {
-        const paths = tracks.map((t) => t.path).filter((p): p is string => !!p);
-        if (paths.length > 0) {
-          await libraryStore.deleteTracks(paths);
-          await player.purgeDeletedTracks(ids);
-        }
+        const paths = new Set(tracks.map((t) => t.path).filter((p): p is string => !!p));
+        const deletedIds = paths.size
+          ? await libraryStore.deleteTracks([...paths], tracks)
+          : new Set<string>();
+        ids = [...deletedIds];
+        const failed = tracks.filter((track) => !deletedIds.has(track.id)).length;
+        if (failed) toast.error(t("songList.delete.fileFailed", { count: failed }));
+        if (!ids.length) return;
+        await player.purgeDeletedTracks(ids);
       } else if (pendingDeleteAction.value === "cloud") {
         await userStore.removeCloudTracks(ids);
       } else if (options.collectionId.value) {

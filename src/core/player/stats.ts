@@ -1,10 +1,6 @@
 /**
  * 播放统计采集:累计每首歌的实际收听时长,结算后写入主进程 play_history 表
  *
- * 会话由两个 watcher 驱动:
- * - media.track 身份变化 → 结算旧会话、为新曲开会话
- * - status.state 进出 playing → 累计 / 暂停墙钟计时
- *
  * 单曲循环不切歌,由 events.ts 的 ended 分支显式调 onTrackEnded(true) 把每圈断成独立会话。
  * 墙钟用 Date.now() 差值,不依赖定时器与 position 事件,窗口隐藏时也准确。
  */
@@ -27,7 +23,7 @@ interface Session {
 }
 
 let session: Session | null = null;
-let installed = false;
+let dispose: (() => void) | undefined;
 
 /** 曲目身份标识 */
 const trackKey = (track: Track): string => `${track.source}:${track.id}`;
@@ -35,7 +31,7 @@ const trackKey = (track: Track): string => `${track.source}:${track.id}`;
 /** 把进行中的 playing 区间结清进 listenedMs */
 const settle = (): void => {
   if (!session || session.playingSince === null) return;
-  session.listenedMs += Date.now() - session.playingSince;
+  session.listenedMs += Math.max(0, Date.now() - session.playingSince);
   session.playingSince = null;
 };
 
@@ -52,7 +48,7 @@ const finalize = (): void => {
   const { track, startedAt, listenedMs } = session;
   session = null;
   if (listenedMs < MIN_RECORD_MS) return;
-  window.api.stats.recordPlay({ track, startedAt, listenedMs });
+  window.api.stats.recordPlay({ track: toRaw(track), startedAt, listenedMs });
 };
 
 /**
@@ -63,38 +59,38 @@ export const onTrackEnded = (restart: boolean): void => {
   finalize();
   if (!restart) return;
   const track = useMediaStore().track;
-  if (track) begin(track, true);
+  if (track) begin(track, useStatusStore().isPlaying);
 };
 
 /** 安装播放统计累加器 */
 export const installPlayStats = (): void => {
-  if (installed) return;
-  installed = true;
+  if (dispose) return;
   const media = useMediaStore();
   const status = useStatusStore();
 
-  // 曲目身份变化:结算旧会话,为新曲开会话
-  watch(
-    () => (media.track ? trackKey(media.track) : null),
-    () => {
-      finalize();
-      if (media.track) begin(media.track, status.state === "playing");
-    },
-  );
-
-  // 播放态变化:在同一会话内累计 / 暂停计时
-  watch(
-    () => status.state,
-    (state) => {
-      if (!session) return;
-      if (state === "playing") {
-        if (session.playingSince === null) session.playingSince = Date.now();
-      } else {
+  // 切歌期间界面会保留上一首的播放状态，等待音源的时间不计入收听时长。
+  const stopWatch = watch(
+    [() => media.track, () => status.isPlaying && !status.trackLoading] as const,
+    ([track, playing]) => {
+      if (session && (!track || trackKey(track) !== trackKey(session.track))) finalize();
+      if (!track || !playing) {
         settle();
+        return;
       }
+      if (!session) return begin(track, true);
+      session.track = track;
+      if (session.playingSince === null) session.playingSince = Date.now();
     },
+    { immediate: true },
   );
 
-  // 退出前刷出最后一首
   window.addEventListener("beforeunload", finalize);
+  dispose = () => {
+    stopWatch();
+    window.removeEventListener("beforeunload", finalize);
+    session = null;
+    dispose = undefined;
+  };
 };
+
+export const disposePlayStats = (): void => dispose?.();

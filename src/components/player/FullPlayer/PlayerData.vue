@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { Artist } from "@shared/types/player";
-import type { SSelectOption } from "@/components/ui/SSelect.vue";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
@@ -20,10 +19,12 @@ const props = withDefaults(
     align?: "center" | "left" | "right";
     /** 简单模式 */
     simple?: boolean;
+    compact?: boolean;
   }>(),
   {
     align: "center",
     simple: false,
+    compact: false,
   },
 );
 
@@ -36,14 +37,6 @@ const displayTrack = computed(() => media.track ?? status.currentTrack);
 const artists = computed(() => getValidArtists(displayTrack.value?.artists));
 
 /** 歌词来源偏好下拉选项 */
-const lyricSourceOptions = computed<SSelectOption[]>(() => [
-  { value: "auto", label: t("settings.lyricSourcePreference.auto") },
-  { value: "qqmusic", label: t("settings.lyricSourcePreference.qqmusic") },
-  { value: "kugou", label: t("settings.lyricSourcePreference.kugou") },
-  { value: "netease", label: t("settings.lyricSourcePreference.netease") },
-  { value: "self", label: t("settings.lyricSourcePreference.self") },
-]);
-
 /** 生成歌手详情页跳转目标 */
 const artistTarget = (artist: Artist): ResourceNavigationTarget => ({
   type: "artist",
@@ -141,8 +134,42 @@ const alignItems = computed(() => {
 </script>
 
 <template>
+  <div v-if="compact && displayTrack" class="flex min-w-0 flex-col items-start text-left">
+    <div class="max-w-full truncate text-sm font-semibold" :title="displayTrack.title">
+      {{ displayTrack.title }}
+    </div>
+    <div
+      v-if="artists.length"
+      class="max-w-full flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs text-cover/75 [scrollbar-width:none]"
+    >
+      <template v-for="(artist, index) in artists" :key="artist.id ?? index">
+        <span v-if="index" aria-hidden="true" class="text-cover/45">/</span>
+        <button
+          v-if="isArtistLinkable(artist)"
+          type="button"
+          class="shrink-0 cursor-pointer border-0 bg-transparent hover:text-cover hover:underline focus-visible:text-cover focus-visible:underline"
+          @click="goToResource(artistTarget(artist))"
+        >
+          {{ artist.name }}
+        </button>
+        <span v-else>{{ artist.name }}</span>
+      </template>
+    </div>
+    <button
+      v-if="isAlbumLinkable"
+      type="button"
+      class="max-w-full truncate cursor-pointer border-0 bg-transparent text-left text-xs text-cover/65 hover:text-cover hover:underline focus-visible:text-cover focus-visible:underline"
+      :title="albumText"
+      @click="goToResource(albumTarget)"
+    >
+      {{ albumText }}
+    </button>
+    <div v-else-if="albumText" class="max-w-full truncate text-xs text-cover/65" :title="albumText">
+      {{ albumText }}
+    </div>
+  </div>
   <div
-    v-if="displayTrack"
+    v-else-if="displayTrack"
     class="w-full flex flex-col gap-[0.5em] overflow-hidden px-2"
     style="font-size: clamp(12px, calc(14 / 1080 * 100vh), 16px)"
     :class="alignItems"
@@ -169,6 +196,12 @@ const alignItems = computed(() => {
         <template #trigger>
           <span
             class="inline-flex items-center gap-1 leading-none px-1.5 py-1.2 rounded-md border border-solid border-cover/30 cursor-pointer transition-colors hover:border-cover/60"
+            role="button"
+            tabindex="0"
+            :aria-label="t('quality.outputInfo')"
+            @click="status.audioInfoOpen = true"
+            @keydown.enter="status.audioInfoOpen = true"
+            @keydown.space.prevent="status.audioInfoOpen = true"
           >
             <IconSpLossless v-if="showLosslessIcon" class="text-[1.4em] -my-[0.4em]" />
             {{ qualityLabel }}
@@ -179,47 +212,44 @@ const alignItems = computed(() => {
           <div class="flex flex-col gap-1.5 text-cover/70">
             <div class="flex justify-between">
               <span class="text-cover/40">{{ t("quality.codec") }}</span>
-              <span>{{ quality.codec.toUpperCase() }}</span>
+              <span>{{ quality.codec.trim().toUpperCase() || t("quality.unknown") }}</span>
             </div>
-            <div class="flex justify-between">
+            <div v-if="quality.sampleRate > 0" class="flex justify-between">
               <span class="text-cover/40">{{ t("quality.sampleRate") }}</span>
-              <span>{{ (quality.sampleRate / 1000).toFixed(1) }} kHz</span>
+              <span>{{ quality.sampleRate / 1000 }} kHz</span>
             </div>
             <div v-if="quality.bitsPerSample > 0" class="flex justify-between">
               <span class="text-cover/40">{{ t("quality.bitDepth") }}</span>
               <span>{{ quality.bitsPerSample }} bit</span>
             </div>
-            <div class="flex justify-between">
+            <div v-if="quality.bitRate > 0" class="flex justify-between">
               <span class="text-cover/40">{{ t("quality.bitRate") }}</span>
               <span>{{ Math.round(quality.bitRate / 1000) }} kbps</span>
             </div>
-            <div class="flex justify-between">
+            <div v-if="quality.channels > 0" class="flex justify-between">
               <span class="text-cover/40">{{ t("quality.channels") }}</span>
               <span>{{ channelText }} · {{ quality.channels }}</span>
             </div>
           </div>
         </div>
+        <div v-else class="text-xs text-cover/70">{{ t("quality.unknown") }}</div>
       </SPopover>
-      <SPopselect
-        v-model="settings.lyric.lyricSourcePreference"
-        :options="lyricSourceOptions"
-        side="top"
-        :side-offset="8"
-        cover
+      <span
+        class="inline-flex items-center justify-center leading-none px-1.5 py-1.2 rounded-md border border-solid border-cover/30"
       >
-        <template #trigger>
-          <span
-            class="inline-flex items-center justify-center leading-none px-1.5 py-1.2 rounded-md border border-solid border-cover/30 cursor-pointer transition-colors hover:border-cover/60"
-          >
-            {{ lyricLabel }}
-          </span>
-        </template>
-      </SPopselect>
+        {{ lyricLabel }}
+      </span>
+      <span
+        v-if="status.bitPerfectActive"
+        class="inline-flex items-center justify-center leading-none px-1.5 py-1.2 rounded-md border border-solid border-cover/30 text-cover"
+      >
+        {{ t("player.bitPerfectActive") }}
+      </span>
     </div>
     <!-- 歌手 -->
     <div class="max-w-full flex items-center gap-1.5 text-[1.2em] text-cover/60">
       <IconLucideMic class="shrink-0 translate-y-px text-cover/40" />
-      <span class="truncate">
+      <SMarquee fit class="min-w-0">
         <template v-if="artists.length">
           <template v-for="(artist, index) in artists" :key="artist.id ?? index">
             <span
@@ -234,7 +264,7 @@ const alignItems = computed(() => {
           </template>
         </template>
         <span v-else class="opacity-50">{{ t("playlist.unknownArtist") }}</span>
-      </span>
+      </SMarquee>
     </div>
     <!-- 专辑 -->
     <div v-if="albumText" class="max-w-full flex items-center gap-1.5 text-[1.2em] text-cover/60">

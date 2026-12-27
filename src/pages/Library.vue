@@ -12,6 +12,7 @@ import IconLucideListChecks from "~icons/lucide/list-checks";
 import * as player from "@/core/player";
 
 const { t } = useI18n();
+const route = useRoute();
 const libraryStore = useLibraryStore();
 const { tracks, scanDirs, scanning, scanProgress, initialized } = storeToRefs(libraryStore);
 
@@ -22,7 +23,14 @@ const playbackContext = computed<PlaybackContext>(() => ({
 }));
 
 /** 搜索关键词 */
-const searchQuery = ref("");
+const searchQuery = ref(typeof route.query.q === "string" ? route.query.q : "");
+
+watch(
+  () => route.query.q,
+  (query) => {
+    searchQuery.value = typeof query === "string" ? query : "";
+  },
+);
 
 /** 多选模式 */
 const songListRef = shallowRef<InstanceType<typeof SongList> | null>(null);
@@ -47,6 +55,13 @@ const handleQuickAddFolder = async (): Promise<void> => {
 const handlePlayAll = (): void => {
   if (tracks.value.length === 0) return;
   player.playFrom(tracks.value, 0, playbackContext.value);
+};
+
+const handleShufflePlay = (): void => {
+  if (tracks.value.length === 0) return;
+  player.setShuffleMode("on");
+  const startIndex = Math.floor(Math.random() * tracks.value.length);
+  player.playFrom(tracks.value, startIndex, playbackContext.value);
 };
 
 // 扫描进度百分比
@@ -89,7 +104,6 @@ const handleMoreMenu = (key: string): void => {
 
 // 进入页面时初始化
 onMounted(async () => {
-  libraryStore.subscribeScanProgress();
   if (!initialized.value) {
     await libraryStore.load();
   }
@@ -97,10 +111,6 @@ onMounted(async () => {
   if (scanDirs.value.length > 0) {
     libraryStore.startScan(tracks.value.length > 0);
   }
-});
-
-onUnmounted(() => {
-  libraryStore.unsubscribeScanProgress();
 });
 </script>
 
@@ -159,6 +169,18 @@ onUnmounted(() => {
               <IconLucidePlay />
             </template>
             {{ t("common.playAll") }}
+          </SButton>
+          <SButton
+            variant="secondary"
+            circle
+            :disabled="tracks.length === 0"
+            :aria-label="t('common.shufflePlay')"
+            :title="t('common.shufflePlay')"
+            @click="handleShufflePlay"
+          >
+            <template #icon>
+              <IconLucideShuffle />
+            </template>
           </SButton>
           <SButton
             variant="secondary"

@@ -28,6 +28,8 @@ pub(crate) struct StretchProcessor {
     pitch_sync: bool,
     /// 当前已下发到 stretch 的有效 transpose（用于减少冗余的 set 调用）
     applied_transpose: f32,
+    /// 强制经过 stretch（双 deck 混音时统一两路算法延迟）
+    force_process: bool,
 }
 
 impl StretchProcessor {
@@ -42,6 +44,7 @@ impl StretchProcessor {
             pitch_semitones: 0,
             pitch_sync: true,
             applied_transpose: 0.0,
+            force_process: false,
         }
     }
 
@@ -60,7 +63,14 @@ impl StretchProcessor {
 
     /// 1.0 速度 + 当前模式下 transpose 为 0：bypass，可走 passthrough
     pub(crate) fn is_bypass(&self) -> bool {
-        (self.speed - 1.0).abs() < FLOAT_EQ_EPS && self.effective_transpose().abs() < FLOAT_EQ_EPS
+        !self.force_process
+            && (self.speed - 1.0).abs() < FLOAT_EQ_EPS
+            && self.effective_transpose().abs() < FLOAT_EQ_EPS
+    }
+
+    /// 强制启用 stretch 处理，使双 deck 具有一致的算法延迟
+    pub(crate) fn set_force_process(&mut self, force: bool) {
+        self.force_process = force;
     }
 
     /// sync=ON：transpose = pitch_semitones（独立调音调）

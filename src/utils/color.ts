@@ -8,6 +8,7 @@ import {
 import type { ThemePalette } from "@/types/theme";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
+import { blurArtwork } from "./artworkBackground";
 
 /** 默认主色 */
 export const DEFAULT_PRIMARY = "#fe7971";
@@ -21,6 +22,13 @@ const COVER_EDGE_MARGIN = 3;
 const MIN_COVER_CHROMA = 8;
 /** 彩色区域至少覆盖该比例，避免少量点缀色覆盖大面积中性色 */
 const MIN_COLORFUL_POPULATION_RATIO = 0.12;
+const SINGER_LANE_COUNT = 6;
+
+interface CoverColorExtraction {
+  primary: string | null;
+  singerColors: string[];
+  background: string | null;
+}
 
 /** 将 ARGB 整数转为 HEX 字符串 */
 const argbToHex = (argb: number): string => {
@@ -70,6 +78,38 @@ const pickRepresentativeCoverColor = (colors: Map<number, number>): number | nul
   return best;
 };
 
+/** 从封面量化色中选出色相足够分离的歌手轨道颜色 */
+const pickSingerCoverColors = (colors: Map<number, number>, primary: number): string[] => {
+  const candidates = [...colors.entries()]
+    .filter(([argb]) => {
+      const hct = Hct.fromInt(argb);
+      return hct.chroma >= MIN_COVER_CHROMA && hct.tone >= 12 && hct.tone <= 92;
+    })
+    .sort(([, left], [, right]) => right - left)
+    .map(([argb]) => argb);
+  const selected = [primary];
+  for (const candidate of candidates) {
+    if (selected.length >= SINGER_LANE_COUNT) break;
+    const hue = Hct.fromInt(candidate).hue;
+    if (
+      selected.every(
+        (picked) => Math.abs(((Hct.fromInt(picked).hue - hue + 540) % 360) - 180) >= 20,
+      )
+    ) {
+      selected.push(candidate);
+    }
+  }
+
+  const base = Hct.fromInt(primary);
+  while (selected.length < SINGER_LANE_COUNT) {
+    const offset = selected.length * 28;
+    selected.push(
+      Hct.from((base.hue + offset) % 360, Math.max(18, base.chroma), base.tone).toInt(),
+    );
+  }
+  return selected.map(toCoverBaseColor);
+};
+
 /** 把真实代表色约束到适合作为背景基色的范围 */
 const toCoverBaseColor = (argb: number): string => {
   const hct = Hct.fromInt(argb);
@@ -92,7 +132,7 @@ export const hexToRgb = (hex: string): string => {
 };
 
 /** 根据主色 HEX 和明暗模式生成色板 */
-export const generatePalette = (hex: string, isDark: boolean, globalTint = false): ThemePalette => {
+export const generatePalette = (hex: string, isDark: boolean): ThemePalette => {
   const safeHex = typeof hex === "string" && hex.startsWith("#") ? hex : DEFAULT_PRIMARY;
   const theme: Theme = themeFromSourceColor(argbFromHex(safeHex));
   // 用 secondary palette 生成主色
@@ -109,25 +149,33 @@ export const generatePalette = (hex: string, isDark: boolean, globalTint = false
     onPrimary: isDark ? toneColor(10) : toneColor(100),
     onPrimaryContainer: isDark ? toneColor(90) : toneColor(10),
   };
-  // 全局着色
-  if (globalTint) {
-    return {
-      ...primaryColors,
-      secondary: isDark ? toneColor(80) : toneColor(40),
-      secondaryContainer: isDark ? toneColor(30) : toneColor(90),
-      surface: isDark ? toneColor(20) : toneColor(94),
-      surfaceAlt: isDark ? toneColor(25) : toneColor(86),
-      surfacePanel: isDark ? toneColor(16) : toneColor(92),
-      surfaceBright: isDark ? toneColor(40) : toneColor(95),
-      onSurface: primary,
-      onSurfaceVariant: isDark ? toneColor(70) : toneColor(30),
-      outline: isDark ? toneColor(40) : toneColor(60),
-      outlineVariant: isDark ? toneColor(25) : toneColor(80),
-    };
-  }
-  // 非全局着色
   const base = isDark ? SOLID_PALETTE_DARK : SOLID_PALETTE_LIGHT;
   return { ...base, ...primaryColors };
+};
+
+/**
+ * 生成全局歌曲强调色，保留中性正文和表面。
+ * @param hex - 当前封面的代表色
+ * @param isDark - 是否使用暗色模式
+ * @returns 按明暗模式约束过亮度的歌曲色板
+ */
+export const generateSongPalette = (hex: string, isDark: boolean): ThemePalette => {
+  const cover = Hct.fromInt(argbFromHex(hex));
+  const base = isDark ? SOLID_PALETTE_DARK : SOLID_PALETTE_LIGHT;
+  const toneColor = (tone: number, chroma: number): string =>
+    hexToRgb(argbToHex(Hct.from(cover.hue, chroma, tone).toInt()));
+  const accentChroma = Math.min(64, Math.max(40, cover.chroma));
+
+  return {
+    ...base,
+    primary: toneColor(isDark ? 80 : 36, accentChroma),
+    onPrimary: toneColor(isDark ? 12 : 100, 12),
+    primaryContainer: toneColor(isDark ? 26 : 90, accentChroma * 0.6),
+    onPrimaryContainer: toneColor(isDark ? 92 : 18, 18),
+    secondary: toneColor(isDark ? 74 : 40, 24),
+    secondaryContainer: toneColor(isDark ? 22 : 92, 18),
+    onSurfaceVariant: isDark ? "184 184 193" : "91 91 101",
+  };
 };
 
 /** 纯色色板 — 浅色（基于 Zinc 色系，带微弱冷色调） */
@@ -167,30 +215,32 @@ export const SOLID_PALETTE_DARK: ThemePalette = {
 };
 
 /**
- * 从 HTMLImageElement 提取主色并应用
- * 缩放到 50×50 降低计算量，经 QuantizerCelebi 量化 + Score 评分
- * @param img 封面图片元素，无封面传 null
+ * 共用一次取色结果，播放器前景仍遵循原有独立开关。
+ * @param colors - 当前封面颜色；空值清除上首歌曲的衬色
  */
-export const extractColorFromImage = (img: HTMLImageElement | null): void => {
-  const themeStore = useThemeStore();
-  if (!img || !useSettingsStore().player.followCoverColor) {
-    themeStore.coverColor = null;
-    return;
-  }
-  themeStore.coverColor = extractColorFromImageElement(img);
+const applyCoverColors = (colors: CoverColorExtraction | null): void => {
+  const theme = useThemeStore();
+  const followCover = useSettingsStore().player.followCoverColor;
+  theme.coverColor = followCover ? (colors?.primary ?? null) : null;
+  theme.coverSingerColors = followCover ? (colors?.singerColors ?? []) : [];
+  theme.songArtwork = colors?.background
+    ? { accent: colors.primary, background: colors.background }
+    : null;
 };
 
 /**
  * 从图片 URL 提取主色并应用（不依赖 DOM 渲染）
  * 适用于启动时组件还未挂载的场景
  * http(s) URL 走主进程取字节构造 blob URL，避免跨域 canvas tainted
- * @param url 封面图片 URL，传 null 清除颜色
+ * @param url - 封面图片 URL，null 清除颜色，undefined 等待封面并保留当前颜色
  */
-export const extractColorFromUrl = (url: string | null): void => {
-  const themeStore = useThemeStore();
+export const extractColorFromUrl = (url: string | null | undefined): void => {
+  const theme = useThemeStore();
   const token = ++coverColorToken;
-  if (!url || !useSettingsStore().player.followCoverColor) {
-    themeStore.coverColor = null;
+  const enabled = theme.songThemeEnabled || useSettingsStore().player.followCoverColor;
+  if (enabled && url === undefined) return;
+  if (!enabled || !url) {
+    applyCoverColors(null);
     return;
   }
   if (/^https?:\/\//i.test(url)) {
@@ -200,50 +250,51 @@ export const extractColorFromUrl = (url: string | null): void => {
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
-    if (token !== coverColorToken || !useSettingsStore().player.followCoverColor) return;
-    themeStore.coverColor = extractColorFromImageElement(img);
+    if (token !== coverColorToken) return;
+    applyCoverColors(extractColorFromImageElement(img, theme.songThemeEnabled));
   };
   img.onerror = () => {
     if (token !== coverColorToken) return;
-    themeStore.coverColor = null;
+    applyCoverColors(null);
   };
   img.src = url;
 };
 
 /** 跨域封面：主进程拉字节 → blob URL → 同源 canvas 取色 */
 const loadColorFromRemote = async (url: string, token: number): Promise<void> => {
-  const settings = useSettingsStore();
-  const themeStore = useThemeStore();
   try {
     const result = await window.api.system.fetchRemoteBytes(url);
-    if (token !== coverColorToken || !settings.player.followCoverColor) return;
+    if (token !== coverColorToken) return;
     if (!result.success || !result.data) {
-      themeStore.coverColor = null;
+      applyCoverColors(null);
       return;
     }
     const blob = new Blob([new Uint8Array(result.data)]);
     const blobUrl = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
-      if (token !== coverColorToken || !settings.player.followCoverColor) {
+      if (token !== coverColorToken) {
         URL.revokeObjectURL(blobUrl);
         return;
       }
-      themeStore.coverColor = extractColorFromImageElement(img);
-      URL.revokeObjectURL(blobUrl);
+      try {
+        applyCoverColors(extractColorFromImageElement(img, useThemeStore().songThemeEnabled));
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
     };
     img.onerror = () => {
       if (token !== coverColorToken) {
         URL.revokeObjectURL(blobUrl);
         return;
       }
-      themeStore.coverColor = null;
+      applyCoverColors(null);
       URL.revokeObjectURL(blobUrl);
     };
     img.src = blobUrl;
   } catch {
     if (token !== coverColorToken) return;
-    themeStore.coverColor = null;
+    applyCoverColors(null);
   }
 };
 
@@ -255,24 +306,33 @@ export const extractColorFromImageUrl = (url: string): Promise<string | null> =>
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(extractColorFromImageElement(img));
+    img.onload = () => resolve(extractColorFromImageElement(img).primary);
     img.onerror = () => resolve(null);
     img.src = url;
   });
 };
 
 /**
- * 从 HTMLImageElement 提取主色 HEX，纯计算，不操作 store
- * @returns 主色 HEX 或 null（单调/低彩度时）
+ * 复用缩小后的图像生成歌曲背景，并提取前景配色。
+ * @param img - 封面图片元素
+ * @param includeBackground - 是否生成歌曲背景位图
+ * @returns 前景色及可选的背景位图
  */
-const extractColorFromImageElement = (img: HTMLImageElement): string | null => {
+export const extractColorFromImageElement = (
+  img: HTMLImageElement,
+  includeBackground = false,
+): CoverColorExtraction => {
   const canvas = document.createElement("canvas");
   canvas.width = COVER_SAMPLE_SIZE;
   canvas.height = COVER_SAMPLE_SIZE;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return null;
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return { primary: null, singerColors: [], background: null };
+  }
   // 跨域无 CORS 头会污染 canvas；图片状态异常时 drawImage 也可能抛错
-  let data: Uint8ClampedArray;
+  let sample: ImageData;
   try {
     ctx.drawImage(
       img,
@@ -285,12 +345,13 @@ const extractColorFromImageElement = (img: HTMLImageElement): string | null => {
       COVER_SAMPLE_SIZE,
       COVER_SAMPLE_SIZE,
     );
-    data = ctx.getImageData(0, 0, COVER_SAMPLE_SIZE, COVER_SAMPLE_SIZE).data;
+    sample = ctx.getImageData(0, 0, COVER_SAMPLE_SIZE, COVER_SAMPLE_SIZE);
   } catch {
     canvas.width = 0;
     canvas.height = 0;
-    return null;
+    return { primary: null, singerColors: [], background: null };
   }
+  const { data } = sample;
   // RGBA → ARGB int
   const pixels: number[] = [];
   for (let y = COVER_EDGE_MARGIN; y < COVER_SAMPLE_SIZE - COVER_EDGE_MARGIN; y++) {
@@ -302,14 +363,23 @@ const extractColorFromImageElement = (img: HTMLImageElement): string | null => {
       for (let j = 0; j < weight; j++) pixels.push(argb);
     }
   }
-  if (pixels.length === 0) return null;
-  const quantized = QuantizerCelebi.quantize(pixels, 128);
-  const picked = pickRepresentativeCoverColor(quantized);
-  if (!picked) return null;
-  // 释放 canvas GPU 资源
+  let background: string | null = null;
+  if (includeBackground && pixels.length) {
+    ctx.putImageData(blurArtwork(sample), 0, 0);
+    background = canvas.toDataURL();
+  }
+  // 只保留缩小后的编码结果，释放绘图表面。
   canvas.width = 0;
   canvas.height = 0;
-  return toCoverBaseColor(picked);
+  if (pixels.length === 0) return { primary: null, singerColors: [], background };
+  const quantized = QuantizerCelebi.quantize(pixels, 128);
+  const picked = pickRepresentativeCoverColor(quantized);
+  if (picked === null) return { primary: null, singerColors: [], background };
+  return {
+    primary: toCoverBaseColor(picked),
+    singerColors: pickSingerCoverColors(quantized, picked),
+    background,
+  };
 };
 
 /**
@@ -318,6 +388,7 @@ const extractColorFromImageElement = (img: HTMLImageElement): string | null => {
 export const applyThemeToDOM = (
   palette: ThemePalette,
   coverColorHex: string | null,
+  coverSingerColors: string[],
   isDark: boolean,
 ): void => {
   const root = document.documentElement;
@@ -330,5 +401,13 @@ export const applyThemeToDOM = (
     coverColorHex ? hexToRgb(toCoverUiColor(coverColorHex)) : "239 239 239",
   );
   root.style.setProperty("--s-cover-base", coverColorHex ? hexToRgb(coverColorHex) : "20 20 28");
+  const singerColors = coverSingerColors.length > 0 ? coverSingerColors : [coverColorHex];
+  for (let index = 0; index < SINGER_LANE_COUNT; index++) {
+    const color = singerColors[index % singerColors.length];
+    root.style.setProperty(
+      `--s-cover-singer-${index}`,
+      color ? hexToRgb(toCoverUiColor(color)) : "239 239 239",
+    );
+  }
   root.classList.toggle("dark", isDark);
 };

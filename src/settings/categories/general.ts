@@ -1,5 +1,5 @@
 import type { SettingCategory } from "@/types/settings-schema";
-import { LOCALES } from "@shared/types/settings";
+import { UPDATE_CHANNELS } from "@shared/types/settings";
 import StorageManager from "@/components/settings/custom/StorageManager.vue";
 import { useUpdateStore } from "@/stores/update";
 import IconLucideCog from "~icons/lucide/cog";
@@ -8,18 +8,6 @@ const generalCategory: SettingCategory = {
   id: "general",
   icon: IconLucideCog,
   sections: [
-    {
-      id: "language",
-      items: [
-        {
-          key: "language",
-          type: "select",
-          binding: { store: "settings", path: "locale" },
-          options: LOCALES.map(({ value, label }) => ({ value, label })),
-          defaultValue: "zh-CN",
-        },
-      ],
-    },
     {
       id: "systemConfig",
       items: [
@@ -89,14 +77,13 @@ const generalCategory: SettingCategory = {
           key: "updateChannel",
           type: "select",
           binding: { store: "settings", path: "system.update.channel" },
-          options: [
-            { value: "stable", labelKey: "settings.updateChannel.stable" },
-            { value: "beta", labelKey: "settings.updateChannel.beta" },
-            { value: "alpha", labelKey: "settings.updateChannel.alpha" },
-          ],
+          options: UPDATE_CHANNELS.map((channel) => ({
+            value: channel,
+            labelKey: `settings.updateChannel.${channel}`,
+          })),
           defaultValue: "stable",
           confirm: {
-            when: (next) => next === "beta" || next === "alpha",
+            when: (next) => next === "beta" || next === "alpha" || next === "nightly",
             titleKey: "settings.confirm.testChannelTitle",
             contentKey: "settings.confirm.testChannelContent",
             type: "warning",

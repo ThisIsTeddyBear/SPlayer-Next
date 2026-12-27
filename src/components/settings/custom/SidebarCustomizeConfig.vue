@@ -205,8 +205,7 @@ const editorGroups = computed(() =>
         hideable: entry?.hideable ?? true,
         featureOff:
           (key === "/download" && !settings.system.download.enabled) ||
-          (key === "/streaming" && !settings.system.streaming.enabled) ||
-          (key === "/stats" && !settings.appearance.showStatsInSidebar),
+          (key === "/streaming" && !settings.system.streaming.enabled),
       };
     }),
   })),
@@ -515,7 +514,7 @@ const handleReset = async (): Promise<void> => {
                   class="text-sm flex-1 min-w-0 truncate"
                   :class="isHidden(row.key) ? 'opacity-40' : ''"
                 >
-                  {{ row.title }}
+                  {{ (row as any).title }}
                 </span>
                 <SButton
                   variant="tertiary"
@@ -587,7 +586,7 @@ const handleReset = async (): Promise<void> => {
                   class="text-sm flex-1 min-w-0 truncate"
                   :class="isHidden(row.key) ? 'opacity-40' : ''"
                 >
-                  {{ row.title }}
+                  {{ (row as any).title }}
                 </span>
                 <SButton
                   variant="tertiary"

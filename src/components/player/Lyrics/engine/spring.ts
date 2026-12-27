@@ -1,87 +1,54 @@
 /**
- * 弹簧物理引擎
- *
- * 基于阻尼振荡器求解器实现平滑动画过渡
- * 支持过阻尼（soft）和欠阻尼两种运动模式
- *
- * 移植自 AMLL (https://github.com/amll-dev/applemusic-like-lyrics)
- *
- * @license MIT (github.com/pushkine/)
+ * Spring physics solver based on damped harmonic oscillator model
  */
 
-/**
- * 弹簧参数配置
- *
- * 基于阻尼振荡器（damped harmonic oscillator）模型，通过质量、阻尼、刚度三个参数
- * 控制弹簧运动行为。根据阻尼比 ζ = damping / (2 * √(stiffness * mass)) 自动选择：
- * - 欠阻尼（ζ < 1）：衰减振荡，弹簧到达目标时会来回弹跳后逐渐停止
- * - 临界阻尼（ζ = 1）：最快无振荡到达目标的临界状态
- * - 过阻尼（ζ > 1）：单调趋近目标，无振荡，阻尼越大运动越缓慢
- */
+/** Spring physics parameters */
 export interface SpringParams {
   /**
-   * 质量
-   *
-   * 模拟弹簧末端挂载物体的质量。值越大运动越"迟钝"——加速慢、惯性大、振荡周期更长。
-   *
-   * @default 1
+   * Mass
+   * @default 0.9
    */
   mass: number;
   /**
-   * 阻尼系数
-   *
-   * 模拟摩擦/空气阻力，决定振荡衰减快慢。
-   * - 值小于 2 * √(stiffness * mass) 时为欠阻尼，产生弹跳效果
-   * - 值等于该临界值时为临界阻尼，最快无振荡收敛
-   * - 值大于该临界值时为过阻尼，无振荡但收敛更慢
-   *
-   * @default 10
+   * Damping coefficient
+   * @default 15
    */
   damping: number;
   /**
-   * 刚度
-   *
-   * 弹簧的"硬度"，即回弹力强度。值越大回到目标位置越快、振荡频率越高；
-   * 值越小过渡更缓慢柔和。
-   *
-   * @default 100
+   * Stiffness coefficient
+   * @default 90
    */
   stiffness: number;
   /**
-   * 是否强制使用过阻尼模式
-   *
-   * 设为 true 时，无论阻尼比是否满足条件，都强制使用过阻尼求解器（纯指数衰减），
-   * 产生无振荡的柔和平滑过渡。
-   *
+   * Whether to force over-damped mode (pure exponential decay without oscillation)
    * @default false
    */
   soft: boolean;
 }
 
-/** 以 s 为单位的时间类型 */
+/** Time represented in seconds */
 type Seconds = number;
 
 /**
- * 计算函数的数值导数（中心差分法）
- * @param fn - 原函数
- * @returns 导数函数
+ * Compute numerical derivative of a function (central difference method)
+ * @param fn - Source function
+ * @returns Derivative function
  */
 const derivative = (fn: (x: number) => number) => (x: number) =>
   (fn(x + 0.001) - fn(x - 0.001)) * 500;
 
 /**
- * 求解弹簧运动方程，返回位置关于时间的函数
+ * Solve spring equation of motion, returning position as a function of time.
+ * Automatically chooses over-damped or under-damped solver:
+ * - Over-damped (zeta >= 1): exponential decay without oscillation
+ * - Under-damped (zeta < 1): damped harmonic oscillation
  *
- * 根据阻尼比自动选择过阻尼或欠阻尼求解器：
- * - 过阻尼（ζ ≥ 1）：指数衰减，无振荡
- * - 欠阻尼（ζ < 1）：衰减振荡
- *
- * @param fromPos - 起始位置
- * @param velocity - 初始速度
- * @param toPos - 目标位置
- * @param delay - 延迟时间 (s)
- * @param params - 弹簧参数
- * @returns 位置函数 (t: Seconds) => position
+ * @param fromPos - Starting position
+ * @param velocity - Initial velocity
+ * @param toPos - Target position
+ * @param delay - Delay in seconds
+ * @param params - Spring parameters
+ * @returns Position function (t: Seconds) => position
  */
 const solveSpring = (
   fromPos: number,
@@ -96,7 +63,7 @@ const solveSpring = (
   const mass = params?.mass ?? 0.9;
   const displacement = toPos - fromPos;
 
-  // 过阻尼或强制 soft 模式
+  // Over-damped or forced soft mode
   if (soft || damping >= 2.0 * Math.sqrt(stiffness * mass)) {
     const angularFreq = -Math.sqrt(stiffness / mass);
     const residual = -angularFreq * displacement - velocity;
@@ -108,7 +75,7 @@ const solveSpring = (
     };
   }
 
-  // 欠阻尼模式
+  // Under-damped mode
   const dampedFreq = Math.sqrt(4.0 * mass * stiffness - damping ** 2);
   const residual = (damping * displacement - 2.0 * mass * velocity) / dampedFreq;
   const halfDampedFreqPerMass = (0.5 * dampedFreq) / mass;
@@ -125,33 +92,32 @@ const solveSpring = (
 };
 
 /**
- * 弹簧动画实例
- *
- * 封装弹簧运动求解器，支持：
- * - 设置目标位置（带可选延迟）
- * - 动态更新弹簧参数
- * - 判断是否已到达稳定状态
+ * Spring animation instance
+ * Solves spring equations of motion with support for:
+ * - Setting target positions (with optional delay)
+ * - Dynamic parameter updates
+ * - Settlement detection
  */
 export class Spring {
-  /** 当前位置 */
+  /** Current position */
   private position = 0;
-  /** 目标位置 */
+  /** Target position */
   private targetPosition = 0;
-  /** 当前时间 (s) */
+  /** Elapsed time (s) */
   private elapsedTime = 0;
-  /** 弹簧参数 */
+  /** Spring parameters */
   private params: Partial<SpringParams> = {};
-  /** 位置求解函数 */
+  /** Position solver function */
   private positionSolver: (t: Seconds) => number;
-  /** 速度求解函数（位置的一阶导数） */
+  /** Velocity solver function (first derivative) */
   private velocitySolver: (t: Seconds) => number;
-  /** 加速度求解函数（位置的二阶导数） */
+  /** Acceleration solver function (second derivative) */
   private accelerationSolver: (t: Seconds) => number;
-  /** 排队中的参数更新 */
+  /** Queued parameter update */
   private pendingParams: (Partial<SpringParams> & { time: number }) | undefined;
-  /** 排队中的位置更新 */
+  /** Queued position update */
   private pendingPosition: { time: number; position: number } | undefined;
-  /** 是否已稳定 */
+  /** Whether the spring is settled */
   private settled = false;
 
   constructor(initialPosition = 0) {
@@ -164,10 +130,7 @@ export class Spring {
   }
 
   /**
-   * 重建求解器
-   *
-   * 基于当前位置、速度和目标位置重新构建弹簧运动方程。
-   * 在目标位置或参数变化时调用。
+   * Rebuild spring motion equation based on current position, velocity, and target
    */
   private rebuildSolver = () => {
     const currentVelocity = this.velocitySolver(this.elapsedTime);
@@ -185,21 +148,15 @@ export class Spring {
   };
 
   /**
-   * 判断弹簧是否已到达稳定状态
-   *
-   * 满足以下所有条件时视为稳定：
-   * - 与目标位置差值 < 0.01
-   * - 速度 < 0.01
-   * - 加速度 < 0.01
-   * - 无排队中的更新
-   *
-   * @returns 是否已稳定
+   * Determine whether the spring has reached settled state
+   * @returns Whether the spring is settled
    */
   arrived = (): boolean => {
     if (this.settled) return true;
     if (this.pendingParams !== undefined || this.pendingPosition !== undefined) return false;
+    // Skip derivative evaluation when far from target
+    if (Math.abs(this.targetPosition - this.position) >= 0.01) return false;
     const isSettled =
-      Math.abs(this.targetPosition - this.position) < 0.01 &&
       Math.abs(this.velocitySolver(this.elapsedTime)) < 0.01 &&
       Math.abs(this.accelerationSolver(this.elapsedTime)) < 0.01;
     if (isSettled) {
@@ -210,11 +167,9 @@ export class Spring {
   };
 
   /**
-   * 立即设置位置（无动画，直接跳转）
-   *
-   * 同时清除所有排队中的更新，将弹簧标记为稳定状态。
-   *
-   * @param position - 目标位置
+   * Instantly set position without animation
+   * Clears all pending updates and marks the spring as settled
+   * @param position - Target position
    */
   setPosition = (position: number) => {
     this.targetPosition = position;
@@ -228,11 +183,8 @@ export class Spring {
   };
 
   /**
-   * 推进弹簧状态
-   *
-   * 在每帧调用，更新弹簧位置并处理排队中的延迟操作。
-   *
-   * @param deltaMs - 帧间隔时间 (ms)
+   * Advance spring state by delta time in milliseconds
+   * @param deltaMs - Delta time in ms
    */
   update = (deltaMs = 0) => {
     if (this.settled) return;
@@ -258,12 +210,9 @@ export class Spring {
   };
 
   /**
-   * 更新弹簧参数
-   *
-   * 可选延迟执行，延迟期间弹簧标记为非稳定以保持帧循环运行。
-   *
-   * @param params - 弹簧参数（部分更新）
-   * @param delay - 延迟时间 (ms)，0 表示立即生效
+   * Update spring physical parameters
+   * @param params - Partial spring parameters
+   * @param delay - Optional delay in ms (0 for immediate)
    */
   updateParams = (params: Partial<SpringParams>, delay = 0) => {
     if (delay > 0) {
@@ -281,14 +230,14 @@ export class Spring {
   };
 
   /**
-   * 设置目标位置（带弹簧动画过渡）
-   *
-   * 可选延迟执行，弹簧将从当前位置和速度平滑过渡到新目标。
-   *
-   * @param position - 新目标位置
-   * @param delay - 延迟时间 (ms)，0 表示立即生效
+   * Set target position with smooth spring animation
+   * @param position - New target position
+   * @param delay - Optional delay in ms (0 for immediate)
    */
   setTargetPosition = (position: number, delay = 0) => {
+    if (delay === 0 && position === this.targetPosition && this.pendingPosition === undefined) {
+      return;
+    }
     if (delay > 0) {
       this.pendingPosition = {
         ...(this.pendingPosition ?? {}),
@@ -304,8 +253,14 @@ export class Spring {
   };
 
   /**
-   * 获取当前位置
-   * @returns 当前弹簧位置
+   * Get current spring position
+   * @returns Current position
    */
   getCurrentPosition = (): number => this.position;
+
+  /**
+   * Get target position
+   * @returns Target position
+   */
+  getTargetPosition = (): number => this.pendingPosition?.position ?? this.targetPosition;
 }

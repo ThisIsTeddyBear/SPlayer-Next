@@ -19,14 +19,12 @@ import type { SystemConfig, LocaleCode } from "@shared/types/settings";
 import { ALL_PLATFORMS } from "@shared/types/platform";
 import { defaultSystemConfig } from "@shared/defaults/settings";
 import { setByPath } from "@shared/utils/path";
+import { DEFAULT_SKIP_TRACK_KEYWORDS } from "@/utils/preset/skipKeywords";
+import { toast } from "@/composables/useToast";
+import i18n from "@/i18n";
+import { getByPath } from "@shared/utils/path";
 
 /**
- * 对账有序集合：保留存档中仍有效的项（顺序不变），
- * 末尾补上完整集合里缺失的新项，剔除已失效的项
- * 用于平台/格式偏好——新增平台或格式时无需用户手动重置即可生效
- * @param stored - 存档顺序
- * @param all - 当前完整集合
- * @returns 对账后的顺序
  */
 const reconcileOrder = <T>(stored: T[], all: readonly T[]): T[] => {
   const known = stored.filter((item) => all.includes(item));
@@ -35,10 +33,6 @@ const reconcileOrder = <T>(stored: T[], all: readonly T[]): T[] => {
 };
 
 /**
- * 对账侧边栏导航分组：仅保留已知导航项并去重（空组保留），
- * 新增的导航项补到末组，存档无效时回退默认分组
- * @param stored - 存档分组
- * @returns 对账后的分组
  */
 const reconcileNavGroups = (stored: unknown): SidebarNavGroup[] => {
   const all = DEFAULT_SIDEBAR_NAV_GROUPS.flatMap((group) => group.keys);
@@ -67,9 +61,6 @@ const reconcileNavGroups = (stored: unknown): SidebarNavGroup[] => {
 };
 
 /**
- * 对账侧边栏隐藏键：仅保留有效的导航项、歌单分组与歌单路由键，首页不可隐藏
- * @param stored - 存档隐藏键
- * @returns 对账后的隐藏键
  */
 const reconcileHiddenKeys = (stored: string[]): string[] => {
   const valid = new Set([
@@ -81,9 +72,6 @@ const reconcileHiddenKeys = (stored: string[]): string[] => {
 };
 
 /**
- * 对账侧边栏歌单顺序：剔除非法存档，保证各字段均为字符串数组
- * @param stored - 存档顺序
- * @returns 对账后的顺序
  */
 const reconcilePlaylistOrder = (stored: unknown): SidebarPlaylistOrder => {
   const record = (stored ?? {}) as Partial<Record<keyof SidebarPlaylistOrder, unknown>>;
@@ -99,10 +87,8 @@ const reconcilePlaylistOrder = (stored: unknown): SidebarPlaylistOrder => {
 export const useSettingsStore = defineStore(
   "settings",
   () => {
-    /** 界面语言 */
-    const locale = ref<LocaleCode>("zh-CN");
+    const locale = ref<LocaleCode>("en-US");
 
-    /** 外观 */
     const appearance = reactive<AppearanceSettings>({
       layoutMode: "default",
       routeTransition: "fade",
@@ -116,7 +102,6 @@ export const useSettingsStore = defineStore(
       sidebarKeepEmptyDivider: false,
       sidebarNameWithDivider: false,
       sidebarPlaylistOrder: { myLocal: [], myOnline: [], subscribed: [] },
-      showStatsInSidebar: true,
       showQualitySwitch: false,
       closeAction: "hide",
       rememberCloseChoice: false,
@@ -124,44 +109,49 @@ export const useSettingsStore = defineStore(
       showPerformanceMonitor: false,
     });
 
-    /** 播放器 */
     const player = reactive<PlayerSettings>({
       playerBgType: "blur",
+      playerBgRenderer: "mesh",
+      dynamicBackgroundPreset: "balanced",
       playerBgFps: 30,
       playerBgFlowSpeed: 4,
       playerBgRenderScale: 0.5,
       playerBgFreezeOnPause: false,
       playerBgBeat: false,
       coverLayout: "default",
+      coverLyricRatio: 0.45,
       autoCenterCover: true,
       showPlaybackSource: false,
       followCoverColor: true,
       autoImmersive: true,
       outputDevice: null,
       pauseOnDeviceSwitch: false,
+      rememberDeviceVolume: false,
+      exclusiveAudio: false,
       enableSpectrum: false,
       spectrumBarWidth: 4,
       reverseSpectrum: false,
       songLevel: "hq",
       allowTrialPlay: false,
+      replaceCoverFromOnlineMatch: false,
       timeFormat: "current-total",
       showProgressTooltip: true,
       showProgressLyric: false,
       snapToLyric: false,
       showLyricInBar: true,
       preloadNextTrack: false,
+      searchPlayBehavior: "current",
     });
 
-    /** 强迫症设置 */
     const preset = reactive<PresetSettings>({
-      fuckDjMode: false,
+      skipKeywordsSongs: false,
+      skipTrackKeywords: [...DEFAULT_SKIP_TRACK_KEYWORDS],
       uncensorProfanity: false,
       hideVipTag: false,
       hideQualityTag: false,
       showSubtitle: true,
     });
 
-    /** 歌词 */
     const lyric = reactive<LyricSettings>({
       lyricSourcePreference: "auto",
       lyricSourceOrder: [...DEFAULT_LYRIC_SOURCE_ORDER],
@@ -210,27 +200,39 @@ export const useSettingsStore = defineStore(
       amllScaleSpringSoft: false,
       amllCleanUnintentionalOverlaps: true,
       amllTryAdvanceStartTime: true,
-      amllConvertExcessiveBackgroundLines: true,
       amllSyncMainAndBackgroundLines: true,
       amllNormalizeSpaces: true,
       amllResetLineTimestamps: true,
     });
 
-    /** 系统配置 - 传递主进程 */
     const system = reactive<SystemConfig>(structuredClone(defaultSystemConfig));
+    const initial = {
+      appearance: structuredClone(toRaw(appearance)),
+      player: structuredClone(toRaw(player)),
+      preset: structuredClone(toRaw(preset)),
+      lyric: structuredClone(toRaw(lyric)),
+    };
 
-    /** 桌面歌词窗口是否打开；由主进程广播 */
+    /** 重置设置时保留响应式对象身份，避免已挂载组件失去绑定。 */
+    const $reset = (): void => {
+      locale.value = "en-US";
+      Object.assign(appearance, structuredClone(initial.appearance));
+      Object.assign(player, structuredClone(initial.player));
+      Object.assign(preset, structuredClone(initial.preset));
+      Object.assign(lyric, structuredClone(initial.lyric));
+      deepAssign(
+        system as unknown as Record<string, unknown>,
+        structuredClone(defaultSystemConfig) as unknown as Record<string, unknown>,
+      );
+    };
+
     const isDesktopLyricOpen = ref(false);
 
-    /** 灵动岛窗口是否打开；由主进程广播 */
     const isDynamicIslandOpen = ref(false);
 
-    /** 任务栏歌词窗口是否打开；由主进程广播 */
     const isTaskbarLyricOpen = ref(false);
 
     /**
-     * 深合并：嵌套对象原地 mutate，叶子值不变就不写
-     * 避免浅 Object.assign 替换嵌套引用，导致依赖路径的 watcher 误触
      */
     const deepAssign = (target: Record<string, unknown>, source: Record<string, unknown>): void => {
       for (const key of Object.keys(source)) {
@@ -251,7 +253,6 @@ export const useSettingsStore = defineStore(
       }
     };
 
-    /** 从主进程拉取后端配置 */
     const syncSystem = async (): Promise<void> => {
       try {
         deepAssign(
@@ -261,25 +262,19 @@ export const useSettingsStore = defineStore(
       } catch {}
     };
 
-    /** IPC 订阅取消回调集合 */
     const unsubscribers: Array<() => void> = [
-      // 订阅桌面歌词配置变化：歌词窗口点锁定按钮等场景需要回流到主窗口设置页
       window.api.desktopLyric.onConfigChange((next) => {
         Object.assign(system.desktopLyric, next as object);
       }),
-      // 订阅桌面歌词窗口开关状态
       window.api.window.onDesktopLyricVisibilityChange((open) => {
         isDesktopLyricOpen.value = open;
       }),
-      // 订阅灵动岛配置变化
       window.api.dynamicIsland.onConfigChange((next) => {
         Object.assign(system.dynamicIsland, next as object);
       }),
-      // 订阅灵动岛窗口开关状态
       window.api.window.onDynamicIslandVisibilityChange((open) => {
         isDynamicIslandOpen.value = open;
       }),
-      // 订阅任务栏歌词窗口开关状态
       window.api.window.onTaskbarLyricVisibilityChange((open) => {
         isTaskbarLyricOpen.value = open;
       }),
@@ -290,7 +285,6 @@ export const useSettingsStore = defineStore(
       unsubscribers.length = 0;
     });
 
-    // 拉取窗口初始开关状态
     window.api.window
       .isDesktopLyricOpen()
       .then((open) => {
@@ -311,15 +305,17 @@ export const useSettingsStore = defineStore(
       .catch(() => {});
 
     /**
-     * 写入后端配置并同步本地
-     * 先就地 mutate 叶子保证 UI 即时反馈，IPC 落盘异步执行
      */
     const setSystem = async (keyPath: string, value: unknown): Promise<void> => {
+      const previous = getByPath(system, keyPath);
       setByPath(system, keyPath, value);
       try {
         await window.api.config.set(keyPath, value);
       } catch (err) {
+        setByPath(system, keyPath, previous);
+        toast.error(i18n.global.t("settings.persistenceFailed"));
         console.error("[settings] config.set failed", keyPath, err);
+        throw err;
       }
       if (keyPath === "player.fadeEnabled" || keyPath === "player.fadeDuration") {
         await window.api.player.setFadeDuration(
@@ -328,7 +324,6 @@ export const useSettingsStore = defineStore(
       }
     };
 
-    /** 本地配置写入后处理 */
     const afterLocalChange = (path: string, value: unknown): void => {
       if (path === "lyric.springPreset" && value !== "custom") {
         const params = SPRING_PRESETS[value as Exclude<SpringPreset, "custom">];
@@ -351,6 +346,7 @@ export const useSettingsStore = defineStore(
       syncSystem,
       setSystem,
       afterLocalChange,
+      $reset,
     };
   },
   {
@@ -358,13 +354,21 @@ export const useSettingsStore = defineStore(
       storage: localStorage,
       omit: ["system"],
       afterHydrate: ({ store }) => {
-        const { lyric, appearance } = store as unknown as {
+        const { lyric, appearance, preset } = store as unknown as {
           lyric: LyricSettings;
           appearance: AppearanceSettings;
+          preset: PresetSettings & { fuckDjMode?: boolean };
         };
         if (typeof lyric.detectBackgroundLyrics !== "boolean") {
           lyric.detectBackgroundLyrics = true;
         }
+        if (typeof preset.skipKeywordsSongs !== "boolean") {
+          preset.skipKeywordsSongs = preset.fuckDjMode ?? false;
+        }
+        if (!Array.isArray(preset.skipTrackKeywords)) {
+          preset.skipTrackKeywords = [...DEFAULT_SKIP_TRACK_KEYWORDS];
+        }
+        delete preset.fuckDjMode;
         lyric.lyricSourceOrder = reconcileOrder(lyric.lyricSourceOrder, ALL_PLATFORMS);
         lyric.lyricFormatOrder = reconcileOrder(lyric.lyricFormatOrder, DEFAULT_LYRIC_FORMAT_ORDER);
         appearance.sidebarNavGroups = reconcileNavGroups(appearance.sidebarNavGroups ?? []);

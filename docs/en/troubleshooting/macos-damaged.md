@@ -30,9 +30,4 @@ softwareupdate --install-rosetta --agree-to-license
 
 ## If it still fails
 
-```bash
-rm -rf /Applications/SPlayer-Next.app
-rm -rf ~/Library/Application\ Support/SPlayer-Next
-```
-
-Download a fresh copy from [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases), remove the quarantine attribute, and try again.
+Quit the application, back up its user data as described in the [upgrade guide](/en/upgrade), and replace the application in Applications with a fresh copy of the appropriate architecture from [GitHub Releases](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases). If it still fails, collect diagnostic information using [Debug Mode and Errors](/en/troubleshooting/debug).

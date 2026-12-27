@@ -19,7 +19,7 @@ export interface JsCaptureConfig {
 }
 
 export interface JsCaptureEvent {
-  /** "level" | "done" | "error" */
+  /** "level" | "snapshot" | "done" | "error" */
   eventType: string
   /** 8 kHz 单声道 f32 LE 原始字节（仅 done 事件，cancelled 时为 None） */
   data?: Buffer
@@ -29,4 +29,6 @@ export interface JsCaptureEvent {
   error?: string
   /** 错误码："unsupported" | "no-device" | "permission-denied" | "capture-failed" */
   errorCode?: string
+  /** snapshot 事件的 PCM 采样率 */
+  sampleRate?: number
 }

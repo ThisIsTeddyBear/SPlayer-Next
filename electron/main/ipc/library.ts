@@ -1,5 +1,7 @@
-import { ipcMain, dialog } from "electron";
+import { ipcMain } from "./trusted";
+import { dialog, shell } from "electron";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { store } from "@main/store";
 import {
   getAllTracks,
@@ -18,13 +20,15 @@ import {
 } from "@main/database";
 import { startScan, cancelScan, isScanning, scannedToUpsert } from "@main/services/scanner";
 import { getEngine } from "@main/services/engine";
-import { fetchArtistAvatar, prefetchArtistAvatars } from "@main/apis/musicbrainz";
 import { fetchBytes } from "@main/utils/fetchBytes";
 import { getCoverCacheDir } from "@main/utils/config";
 import { libraryLog } from "@main/utils/logger";
+import { prefetchArtistImages } from "@main/services/artistImages";
+import { getMetadataDetail, searchMetadata } from "@main/services/metadataLookup";
 import { ErrorCode } from "@shared/types/errors";
 import type { JsTagWriteRequest } from "@splayer/audio-engine";
 import type { TagEditRequest, TagWriteOutcome } from "@shared/types/tagEditor";
+import type { MetadataProvider, MetadataSearchQuery } from "@shared/types/tagEditor";
 
 /** 注册音乐库相关 IPC */
 export const registerLibraryIpc = (): void => {
@@ -38,7 +42,7 @@ export const registerLibraryIpc = (): void => {
       startScan(dirs, incremental ?? true);
       return { success: true };
     } catch (error) {
-      libraryLog.error("启动扫描失败:", error);
+      libraryLog.error("Failed to start scan:", error);
       return { success: false, error: ErrorCode.UNKNOWN };
     }
   });
@@ -80,6 +84,14 @@ export const registerLibraryIpc = (): void => {
     } catch (_error) {
       return { success: false, error: ErrorCode.UNKNOWN };
     }
+  });
+
+  ipcMain.handle("library:prefetchArtistImages", async (event, artistNames: string[]) => {
+    if (!Array.isArray(artistNames)) return { success: true, data: {} };
+    const data = await prefetchArtistImages(artistNames.slice(0, 500), (artistName, image) => {
+      event.sender.send("library:artistImage", { artistName, image });
+    });
+    return { success: true, data };
   });
 
   // 获取某专辑下的全部曲目
@@ -153,20 +165,37 @@ export const registerLibraryIpc = (): void => {
   // 弹出目录选择器，添加扫描目录
   ipcMain.handle("library:addScanDir", async () => {
     const result = await dialog.showOpenDialog({
-      title: "选择音乐文件夹",
+      title: "Select music folder",
       properties: ["openDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {
       return { success: false, error: ErrorCode.SCAN_DIR_NOT_SELECTED };
     }
     const dir = result.filePaths[0];
-    const dirs = store.get("library.scanDirs") as string[];
+    const dirs = [...store.get("library.scanDirs")];
     if (dirs.includes(dir)) {
       return { success: false, error: ErrorCode.SCAN_DIR_EXISTS };
     }
+    const normalized = process.platform === "win32" ? dir.toLowerCase() : dir;
+    if (
+      dirs.some((existing) => {
+        const other = process.platform === "win32" ? existing.toLowerCase() : existing;
+        const relative = path.relative(other, normalized);
+        const reverse = path.relative(normalized, other);
+        return (
+          !relative ||
+          (relative !== ".." &&
+            !relative.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(relative)) ||
+          (reverse !== ".." && !reverse.startsWith(`..${path.sep}`) && !path.isAbsolute(reverse))
+        );
+      })
+    ) {
+      return { success: false, error: "nested" };
+    }
     dirs.push(dir);
     store.set("library.scanDirs", dirs);
-    libraryLog.info(`添加扫描目录: ${dir}`);
+    libraryLog.info(`Added scan directory: ${dir}`);
     return { success: true, data: dir };
   });
 
@@ -183,7 +212,7 @@ export const registerLibraryIpc = (): void => {
       // 正在扫描时必须先取消
       if (isScanning()) cancelScan();
       deleteTracksByDir(dir);
-      libraryLog.info(`移除扫描目录: ${dir}`);
+      libraryLog.info(`Removed scan directory: ${dir}`);
       return { success: true };
     } catch (_error) {
       return { success: false, error: ErrorCode.UNKNOWN };
@@ -195,38 +224,13 @@ export const registerLibraryIpc = (): void => {
     return { success: true, data: store.get("library.scanDirs") };
   });
 
-  // 获取歌手头像（MusicBrainz + TheAudioDB）
-  ipcMain.handle("library:fetchArtistAvatar", async (_event, artistName: string) => {
-    try {
-      const url = await fetchArtistAvatar(artistName);
-      return { success: true, data: url };
-    } catch (error) {
-      libraryLog.error(`获取歌手头像失败 [${artistName}]:`, error);
-      return { success: false, error: ErrorCode.UNKNOWN };
-    }
-  });
-
-  // 预取歌手头像
-  ipcMain.handle("library:prefetchArtistAvatars", async (_event, artistNames: string[]) => {
-    try {
-      if (!Array.isArray(artistNames) || artistNames.length === 0) {
-        return { success: true, data: {} };
-      }
-      const data = await prefetchArtistAvatars(artistNames);
-      return { success: true, data };
-    } catch (error) {
-      libraryLog.error("预取歌手头像失败:", error);
-      return { success: false, error: ErrorCode.UNKNOWN };
-    }
-  });
-
   // 读取本地文件的可编辑标签
   ipcMain.handle("library:readTags", async (_event, path: string) => {
     try {
       const tags = await getEngine().readTrackTags(path);
       return { success: true, data: tags };
     } catch (error) {
-      libraryLog.error(`读取标签失败 [${path}]:`, error);
+      libraryLog.error(`Failed to read tags [${path}]:`, error);
       return { success: false, error: ErrorCode.TAG_READ_FAILED };
     }
   });
@@ -235,16 +239,28 @@ export const registerLibraryIpc = (): void => {
   ipcMain.handle("library:writeTags", async (_event, edits: TagEditRequest[]) => {
     try {
       const requests: JsTagWriteRequest[] = [];
+      const coverCache = new Map<string, Buffer | undefined>();
       // 实际带封面写入的路径集合
       const replacedCovers = new Set<string>();
       for (const edit of edits) {
         const { coverPath, coverUrl, ...fields } = edit;
         let cover: Buffer | undefined;
-        if (coverPath) {
-          cover = await fs.readFile(coverPath);
-        } else if (coverUrl) {
-          cover = (await fetchBytes(coverUrl, { requireImage: true })) ?? undefined;
-          if (!cover) libraryLog.warn(`封面下载失败，跳过封面只写文本: ${coverUrl}`);
+        const coverSource = coverPath
+          ? `path:${coverPath}`
+          : coverUrl
+            ? `url:${coverUrl}`
+            : undefined;
+        if (coverSource) {
+          if (!coverCache.has(coverSource)) {
+            const loaded = coverPath
+              ? await fs.readFile(coverPath)
+              : ((await fetchBytes(coverUrl!, { requireImage: true })) ?? undefined);
+            coverCache.set(coverSource, loaded);
+            if (!loaded && coverUrl) {
+              libraryLog.warn(`Cover download failed; writing text only: ${coverUrl}`);
+            }
+          }
+          cover = coverCache.get(coverSource);
         }
         if (cover) replacedCovers.add(edit.path);
         requests.push({ ...fields, cover });
@@ -270,10 +286,10 @@ export const registerLibraryIpc = (): void => {
         error: r.error ?? undefined,
         track: byPath.get(r.path),
       }));
-      libraryLog.info(`标签写入完成: ${upserts.length}/${results.length} 成功`);
+      libraryLog.info(`Tag write complete: ${upserts.length}/${results.length} succeeded`);
       return { success: true, data };
     } catch (error) {
-      libraryLog.error("写入标签失败:", error);
+      libraryLog.error("Failed to write tags:", error);
       return { success: false, error: ErrorCode.TAG_WRITE_FAILED };
     }
   });
@@ -281,7 +297,7 @@ export const registerLibraryIpc = (): void => {
   // 弹出文件选择器，选择封面图片，返回路径与预览 dataUrl
   ipcMain.handle("library:pickCoverImage", async () => {
     const result = await dialog.showOpenDialog({
-      title: "选择封面图片",
+      title: "Select cover image",
       properties: ["openFile"],
       filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png"] }],
     });
@@ -291,9 +307,9 @@ export const registerLibraryIpc = (): void => {
     try {
       const coverPath = result.filePaths[0];
       const stat = await fs.stat(coverPath);
-      // 上限 5MB
-      if (stat.size > 5 * 1024 * 1024) {
-        return { success: false, error: ErrorCode.TAG_WRITE_FAILED };
+      // 上限 15MB（FLAC 规范单 block 上限 16MB）
+      if (stat.size > 15 * 1024 * 1024) {
+        return { success: false, error: ErrorCode.COVER_TOO_LARGE };
       }
       // 预览只回小缩略图
       const data = await fs.readFile(coverPath);
@@ -301,30 +317,71 @@ export const registerLibraryIpc = (): void => {
       const dataUrl = `data:image/jpeg;base64,${Buffer.from(thumb).toString("base64")}`;
       return { success: true, data: { path: coverPath, dataUrl } };
     } catch (error) {
-      libraryLog.error("读取封面图片失败:", error);
+      libraryLog.error("Failed to read cover image:", error);
       return { success: false, error: ErrorCode.TAG_WRITE_FAILED };
     }
   });
 
+  ipcMain.handle("library:searchMetadata", async (_event, query: MetadataSearchQuery) => {
+    try {
+      return { success: true, data: await searchMetadata(query) };
+    } catch (error) {
+      libraryLog.warn("Metadata search failed:", error);
+      return { success: false, error: ErrorCode.UNKNOWN };
+    }
+  });
+
+  ipcMain.handle(
+    "library:getMetadataDetail",
+    async (_event, provider: MetadataProvider, id: string) => {
+      try {
+        return { success: true, data: await getMetadataDetail(provider, id) };
+      } catch (error) {
+        libraryLog.warn("Metadata detail lookup failed:", error);
+        return { success: false, error: ErrorCode.UNKNOWN };
+      }
+    },
+  );
+
   // 删除曲目文件并从数据库移除
   ipcMain.handle("library:deleteTracks", async (_event, paths: string[]) => {
     try {
+      if (!Array.isArray(paths) || paths.some((item) => typeof item !== "string")) {
+        return { success: false, error: ErrorCode.UNKNOWN };
+      }
+      if (isScanning()) cancelScan();
+      const knownPaths = new Set(
+        getAllTracks()
+          .filter((track) => !track.cuePath)
+          .map((track) => track.path),
+      );
       const failed: string[] = [];
-      for (const filePath of paths) {
+      const deleted: string[] = [];
+      for (const filePath of new Set(paths)) {
         try {
-          await fs.unlink(filePath);
+          if (!knownPaths.has(filePath) || !(await fs.lstat(filePath)).isFile()) {
+            throw new Error("Only library audio files can be moved to trash");
+          }
+          await shell.trashItem(filePath);
+          deleted.push(filePath);
         } catch {
           failed.push(filePath);
         }
       }
-      const deleted = paths.filter((p) => !failed.includes(p));
       if (deleted.length > 0) {
         deleteTracksByPaths(deleted);
       }
-      libraryLog.info(`删除 ${deleted.length} 个文件，${failed.length} 个失败`);
-      return { success: true, data: { deleted: deleted.length, failed: failed.length } };
+      libraryLog.info(`Deleted ${deleted.length} files; ${failed.length} failed`);
+      return {
+        success: true,
+        data: {
+          deleted: deleted.length,
+          failed: failed.length,
+          deletedPaths: deleted,
+        },
+      };
     } catch (error) {
-      libraryLog.error("批量删除文件失败:", error);
+      libraryLog.error("Failed to delete files in bulk:", error);
       return { success: false, error: ErrorCode.UNKNOWN };
     }
   });

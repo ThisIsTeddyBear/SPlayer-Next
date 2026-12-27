@@ -38,10 +38,10 @@ export default defineConfig({
           index: resolve(__dirname, "electron/main/index.ts"),
           // 插件 host worker
           "host.worker": resolve(__dirname, "electron/main/plugins/host.worker.ts"),
-          // 听歌识曲指纹 worker
-          "fingerprint.worker": resolve(
+          // Shazam 签名 worker
+          "signature.worker": resolve(
             __dirname,
-            "electron/main/services/recognition/fingerprint.worker.ts",
+            "electron/main/services/recognition/signature.worker.ts",
           ),
         },
       },
@@ -62,6 +62,7 @@ export default defineConfig({
   preload: {
     build: {
       rollupOptions: {
+        output: { format: "cjs", entryFileNames: "[name].cjs" },
         input: {
           index: resolve(__dirname, "electron/preload/index.ts"),
         },
@@ -81,7 +82,7 @@ export default defineConfig({
       __COMMIT_DATE__: JSON.stringify(getGitDate()),
     },
     server: {
-      port: 14558,
+      port: 14560,
       watch: {
         ignored: ["**/native/**/target/**"],
       },

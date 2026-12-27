@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { getContributors, type Contributor } from "@/apis/github";
+type Contributor = { login: string; avatar: string; htmlUrl: string };
 import { useCopyText } from "@/composables/useCopyText";
 import { useUpdateStore } from "@/stores/update";
 import { openExternal } from "@/utils/url";
@@ -15,7 +15,7 @@ import {
 } from "@/utils/config";
 import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 import IconLucideGithub from "~icons/lucide/github";
-import IconLucideRss from "~icons/lucide/rss";
+import IconLucideBookOpen from "~icons/lucide/book-open";
 import IconLucideArrowUpRight from "~icons/lucide/arrow-up-right";
 import IconLucideChevronDown from "~icons/lucide/chevron-down";
 
@@ -98,7 +98,7 @@ const dependencies: Dependency[] = [
 /** 社区与资讯入口 */
 const community = computed(() => [
   { name: REPO_NAME, url: REPO_URL, icon: IconLucideGithub },
-  { name: t("settings.about.officialSite"), url: HOMEPAGE_URL, icon: IconLucideRss },
+  { name: t("settings.about.documentation"), url: HOMEPAGE_URL, icon: IconLucideBookOpen },
 ]);
 
 const developers = ref<Contributor[]>([]);
@@ -112,7 +112,7 @@ const hasMoreDevelopers = computed(() => developers.value.length > 6);
 
 onMounted(async () => {
   try {
-    developers.value = await getContributors();
+    developers.value = [];
   } catch (error) {
     console.error("获取贡献者失败:", error);
   }
@@ -137,6 +137,7 @@ onMounted(async () => {
         <div class="flex items-center gap-2 mr-auto">
           <span class="text-lg font-logo text-on-surface">{{ REPO_NAME }}</span>
           <STag type="primary" size="small" round>v{{ APP_VERSION }}</STag>
+          <span class="text-sm text-on-surface-variant">Developed by TEDDY</span>
           <STag v-if="IS_APPX" type="primary" size="small" round>
             {{ t("settings.storeVersion") }}
           </STag>

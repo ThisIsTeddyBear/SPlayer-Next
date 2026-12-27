@@ -1,93 +1,100 @@
-import { Spring, type SpringParams } from "./spring";
 import type { LyricLine } from "@shared/types/lyrics";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
 import { setMin } from "../utils/math";
-import { DEFAULTS } from "./constants";
-import {
-  measureAndApplyWordMasks,
-  type WordMeasurement,
-  type WordAnimTarget,
-} from "./word-builder";
-import { buildLineElements } from "./line-builder";
-import { LineAnimationController } from "./line-animations";
+import { syncMainAndBackgroundLines } from "../utils/normalize";
+import { applyScrollPreroll } from "../utils/scroll-preroll";
+import { DEFAULTS, type RendererConfig, type ScrollPrerollOptions } from "./constants";
 import {
   createInterludeDots,
   detectInterlude,
-  renderInterludeDots,
-  type InterludeState,
   type InterludeCache,
+  type InterludeState,
+  renderInterludeDots,
 } from "./interlude";
+import { LineAnimationController } from "./line-animations";
+import { buildLineElements } from "./line-builder";
+import { Spring, type SpringParams } from "./spring";
+import {
+  measureAndApplyWordMasks,
+  type WordAnimTarget,
+  type WordMeasurement,
+} from "./word-builder";
 
 export type { RendererConfig } from "./constants";
-import type { RendererConfig } from "./constants";
 
 export class LyricRenderer {
-  /** 外层容器 */
+  /** Outer container */
   private container: HTMLElement;
-  /** 内部包裹层，承载所有歌词行和间奏圆点 */
+  /** Inner wrapper holding all lyric lines and interlude dots */
   private innerElement: HTMLDivElement;
-  /** 间奏呼吸圆点容器 */
+  /** Container for breathing interlude dots */
   private dotsContainer!: HTMLDivElement;
-  /** 三个间奏圆点元素 */
+  /** Three interlude dot elements */
   private dotElements!: [HTMLSpanElement, HTMLSpanElement, HTMLSpanElement];
 
-  /** 歌词行数据 */
+  /** Lyric line data */
   private lines: LyricLine[] = [];
-  /** 每行对应的 DOM 元素 */
+  /** Corresponding DOM elements for each line */
   private lineElements: HTMLDivElement[] = [];
-  /** 每行的单词测量数据（用于 CSS mask 计算） */
+  /** Word measurement data per line */
   private wordMeasurements: WordMeasurement[][] = [];
-  /** 每行的动画目标描述（懒创建动画的依据） */
+  /** Word animation targets per line */
   private lineAnimTargets: WordAnimTarget[][] = [];
-  /** 行级 Web Animations 生命周期管理 */
+  /** Whether the current lyrics have word-level timestamps */
+  private hasWordTiming = false;
+  /** Line-level Web Animations lifecycle manager */
   private lineAnimations = new LineAnimationController((lineIndex) =>
     this.activeLineSet.has(lineIndex),
   );
-  /** 标记背景人声行是否应置于主行上方 */
-  private isBgAbove: boolean[] = [];
 
-  /** 当前主激活行索引（多行激活时取最小） */
+  /** Primary active line index (smallest if multiple lines active) */
   private activeLineIndex = -1;
-  /** 所有激活行索引集合 */
+  /** Set of all active line indices */
   private activeLineSet = new Set<number>();
-  /** 上一次处理的播放时间，用于 seek 检测 */
+  /** Last processed playback time in ms (seek detection baseline) */
   private lastProcessedTime = -1;
+  /** Reused buffer for processTime to avoid per-frame allocations */
+  private activatedBuffer: number[] = [];
+  private deactivatedBuffer = new Set<number>();
 
-  /** 每行的 Y 轴位置弹簧 */
+  /** Y-axis position spring per line */
   private positionSprings: Spring[] = [];
-  /** 每行的缩放弹簧（值域 0~100，对应 0~1 的 scale） */
+  /** Scale spring per line (value range 0~100 maps to 0~1 scale) */
   private scaleSprings: Spring[] = [];
 
-  /** 每行的高度缓存（offsetHeight） */
+  /** Cached line heights */
   private lineHeights: Float64Array = new Float64Array(0);
-  /** 容器宽度 */
+  /** Whether background line is positioned above host main line */
+  private isBgAbove: boolean[] = [];
+  /** Container dimensions */
   private containerWidth = 0;
-  /** 容器高度 */
   private containerHeight = 0;
 
-  /** 每行的透明度值（当前插值），驱动 --ba / --da CSS 变量 */
+  /** Alpha interpolation values driving --ba / --da */
   private alphaValues: Float64Array = new Float64Array(0);
-  /** 每行的模糊值（当前插值），驱动 --blur CSS 变量 */
+  /** Blur interpolation values driving --blur */
   private blurValues: Float64Array = new Float64Array(0);
-  /** 已播放行淡出值，驱动 --pass CSS 变量（用于副歌词透明度） */
+  /** Passed line fadeout values driving --pass */
   private passValues: Float64Array = new Float64Array(0);
-  /** --pass 写入缓存，避免重复 DOM 写入 */
+  /** Write cache for --pass */
   private cachedPassKeys: string[] = [];
 
-  /** 入场动画是否已全部完成（完成后跳过计算） */
+  /** Skipped once entrance animation settles */
   private entranceComplete = true;
+  private animateLineTransitions = DEFAULTS.animateLineTransitions;
 
-  /** 用户手动滚动的偏移量（px） */
+  /** User manual scroll offset in px */
   private userScrollOffset = 0;
-  /** 是否处于用户滚动状态 */
+  /** Whether user is actively scrolling */
   private isUserScrolling = false;
-  /** 鼠标是否悬停在容器上（悬停时抑制模糊） */
+  /** Whether mouse is hovering over container (suppresses blur) */
   private isHovering = false;
-  /** 滚动回弹定时器 ID */
+  /** Scroll snap-back timer ID */
   private scrollResetTimerId = 0;
-  /** 上一次触摸 Y 坐标 */
+  /** Last touch Y coordinate */
   private lastTouchY = 0;
 
-  /** 间奏状态 */
+  /** Interlude state */
   private interludeState: InterludeState = {
     isActive: false,
     startTime: 0,
@@ -98,131 +105,158 @@ export class LyricRenderer {
     anchorIndex: 0,
     anchorOffset: 0,
   };
-  /** 间奏渲染缓存 */
+  /** Interlude render cache */
   private interludeCache: InterludeCache = {
     containerStyle: "",
     dotOpacities: ["", "", ""],
   };
-  /** 间奏圆点容器宽度 */
+  /** Interlude container dimensions */
   private dotsContainerWidth = 0;
-  /** 间奏圆点容器高度 */
   private dotsContainerHeight = 0;
 
-  /** rAF 句柄，0 表示未运行 */
+  /** rAF request ID (0 when inactive) */
   private animationFrameId = 0;
-  /** 掩码计算的延迟 rAF 句柄 */
+  /** Mask calculation delayed rAF handle */
   private maskRafId = 0;
-  /** 上一帧的时间戳，用于计算 deltaTime */
+  /** Last frame timestamp in ms */
   private lastFrameTimestamp = 0;
-  /** 页面是否可见（不可见时跳过渲染） */
+  /** Whether the page is currently visible */
   private isPageVisible = true;
-  /** 是否需要强制全量同步（跳过视口裁剪） */
+  /** Whether full sync is needed on next frame */
   private needsFullSync = false;
-  /** 长时间隐藏/冻结恢复后，下一次检测到时间跳变时瞬移布局而非弹簧过渡 */
+  /** Snap layout immediately on next seek (after resume/unfreeze) */
   private snapNextSeek = false;
-  /** 页面隐藏期间缓冲的歌词数据，恢复可见时一次性应用 */
+  /** Buffered lyrics while page was hidden */
   private pendingHiddenLyrics: LyricLine[] | null = null;
-  /** 外部推送的待消费播放时间 */
+  /** Pending playback time from external push */
   private pendingPlayTime = -1;
 
-  /** transform 缓存 */
+  /** Write cache for transform */
   private cachedTransforms: string[] = [];
-  /** 每行是否已挂 will-change */
   private lineWillChange: boolean[] = [];
-  /** 每行是否已被视口裁剪 */
+  /** Viewport culling state per line */
   private lineCulled: boolean[] = [];
-  /** bottom-line 是否已挂 will-change */
+  /** Whether credit/bottom-line has will-change applied */
   private bottomWillChange = false;
-  /** bottom-line 是否已被视口裁剪 */
+  /** Whether credit/bottom-line is culled */
   private bottomCulled = false;
-  /** 透明度缓存 */
+  /** Alpha cache keys */
   private cachedAlphaKeys: string[] = [];
-  /** 模糊缓存 */
+  /** Blur cache keys */
   private cachedBlurKeys: string[] = [];
-  /** --t 时间缓存 */
+  /** --t CSS variable string cache */
   private cachedTimeString = "";
 
-  /** 激活行在容器中的对齐位置（0~1） */
+  /** Active line align position in viewport (0~1) */
   private alignPosition = DEFAULTS.alignPosition;
-  /** 是否正在播放 */
+  /** Whether currently playing */
   private isPlaying = true;
-  /** 逐字掩码渐变宽度比例 */
+  /** Word mask gradient fade width ratio */
   private wordFadeWidth = DEFAULTS.wordFadeWidth;
-  /** 弹簧物理参数 */
+  /** Spring physics parameters */
   private springParams: Partial<SpringParams> = {};
-  /** 歌词行点击回调 */
+  /** Line click callback */
   private lineClickCallback: ((timeMs: number) => void) | null = null;
-  /** 用户滚动后回弹延迟（ms） */
+  /** Scroll reset delay in ms */
   private scrollResetDelay = DEFAULTS.scrollResetDelay;
-  /** 触发间奏动画的最小间隔（ms） */
+  /** Minimum gap in ms to trigger interlude */
   private minInterludeGap = DEFAULTS.minInterludeGap;
-  /** 间奏圆点呼吸周期（ms） */
+  /** Interlude dots breathing cycle in ms */
   private breatheCycleTarget = DEFAULTS.breatheCycleTarget;
-  /** 透明度激活速度 */
+  /** Alpha attack speed */
   private alphaAttackSpeed = DEFAULTS.alphaAttackSpeed;
-  /** 透明度释放速度 */
+  /** Alpha release speed */
   private alphaReleaseSpeed = DEFAULTS.alphaReleaseSpeed;
-  /** 非激活行基础透明度 */
+  /** Inactive line alpha */
   private inactiveAlpha = DEFAULTS.inactiveAlpha;
-  /** 是否隐藏已播放行 */
+  /** Hide passed lines */
   private hidePassedLines = DEFAULTS.hidePassedLines;
-  /** 是否启用逐行模糊 */
+  /** Enable blur effect */
   private enableBlur = DEFAULTS.enableBlur;
-  /** 是否启用逐字高亮 */
+  /** Enable word-by-word highlight */
   private enableWordHighlight = DEFAULTS.enableWordHighlight;
-  /** 是否启用逐字上浮动画 */
+  /** Enable character float animation */
   private enableFloatAnimation = DEFAULTS.enableFloatAnimation;
-  /** 是否启用强调效果（缩放 + 辉光） */
+  /** Enable line scale effect */
+  private enableScale = DEFAULTS.enableScale;
+  /** Enable syllable emphasis effect */
   private enableEmphasizeEffect = DEFAULTS.enableEmphasizeEffect;
-  /** 是否显示翻译歌词 */
+  /** Show translation */
   private showTranslation = DEFAULTS.showTranslation;
-  /** 是否显示音译歌词 */
+  /** Show romanization */
   private showRomanization = DEFAULTS.showRomanization;
+  /** Show ruby annotations */
+  private showRuby = DEFAULTS.showRuby;
+  /** Always keep background vocal below main line */
+  private bgAlwaysBelow = DEFAULTS.bgAlwaysBelow;
+  /** Raw lyrics before preroll */
+  private rawLines: LyricLine[] = [];
+  /** Enable scroll preroll */
+  private enableScrollPreroll = DEFAULTS.enableScrollPreroll;
+  /** Scroll preroll options */
+  private scrollPrerollOptions: Partial<ScrollPrerollOptions> = {
+    ...DEFAULTS.scrollPrerollOptions,
+  };
+  /** Seek backward threshold in ms */
+  private seekBackwardThreshold = DEFAULTS.seekBackwardThreshold;
+  /** Seek forward threshold in ms */
+  private seekForwardThreshold = DEFAULTS.seekForwardThreshold;
+  /** Minimum duration in ms to trigger syllable emphasis */
+  private emphasizeMinDuration = DEFAULTS.emphasizeMinDuration;
 
-  /** 容器尺寸变化观察器 */
+  /** Container resize observer */
   private containerResizeObserver: ResizeObserver;
-  /** 哨兵行尺寸观察器（检测字体/样式变化） */
+  /** Sentinel resize observer to detect font/style changes */
   private sentinelResizeObserver: ResizeObserver;
-  /** 哨兵行元素 */
+  /** Sentinel element */
   private sentinelElement: HTMLDivElement | null = null;
 
-  /** bottom-line 容器 */
+  /** Bottom line / credit container */
   private bottomLineEl!: HTMLDivElement;
-  /** bottom-line 的 Y 轴位置弹簧 */
+  /** Bottom line position spring */
   private bottomLineSpring = new Spring(2000);
-  /** bottom-line transform 缓存 */
+  /** Bottom line transform cache */
   private cachedBottomTransform = "";
 
   /**
-   * @param container - 外层容器元素
-   * @param config - 可选的初始配置
+   * Create a new LyricRenderer instance.
+   *
+   * @param container - Outer HTML container element
+   * @param config - Optional initial configuration
    */
   constructor(container: HTMLElement, config?: Partial<RendererConfig>) {
     this.container = container;
-    // 移除上一次实例残留的 lp-inner
+    // Remove stale inner containers from previous instances
     for (const stale of Array.from(container.querySelectorAll(":scope > .lp-inner"))) {
       stale.remove();
     }
     container.classList.add("lp-root");
-    // 创建内部包裹层
+
+    // Create inner wrapper
     this.innerElement = document.createElement("div");
     this.innerElement.className = "lp-inner";
     container.appendChild(this.innerElement);
-    // 创建间奏圆点
+
+    // Create interlude dots
     [this.dotsContainer, this.dotElements] = createInterludeDots(this.innerElement);
-    // 创建 bottom-line 容器
+
+    // Create bottom credit container
     this.bottomLineEl = document.createElement("div");
-    this.bottomLineEl.className = "lp-line lp-credit";
+    this.bottomLineEl.className = "lp-credit";
     this.innerElement.appendChild(this.bottomLineEl);
+
     if (config) this.applyConfig(config);
-    // 缓存容器尺寸
+
+    // Cache container dimensions
     this.containerWidth = container.clientWidth;
     this.containerHeight = container.clientHeight;
-    // 尺寸观察器
+
+    // Resize observers
     this.containerResizeObserver = new ResizeObserver(this.handleContainerResize);
     this.containerResizeObserver.observe(container);
     this.sentinelResizeObserver = new ResizeObserver(this.handleSentinelResize);
-    // 事件监听
+
+    // Event listeners
     container.addEventListener("wheel", this.handleWheel, { passive: false });
     container.addEventListener("touchstart", this.handleTouchStart, {
       passive: true,
@@ -237,23 +271,22 @@ export class LyricRenderer {
     container.addEventListener("mouseenter", this.handleMouseEnter);
     container.addEventListener("mouseleave", this.handleMouseLeave);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
-    // 启动渲染循环
+
+    // Start animation loop
     this.animationFrameId = requestAnimationFrame(this.onAnimationFrame);
   }
 
-  /** 冻结渲染 */
+  /** Freeze rendering and pause animations */
   freeze = () => {
     cancelAnimationFrame(this.animationFrameId);
     this.animationFrameId = 0;
-    // 断开 observer
     this.containerResizeObserver.disconnect();
     this.sentinelResizeObserver.disconnect();
-    // 停用中的行动画一旦被 pause 就不会再触发 onfinish 清理，直接取消，避免 fill 状态永久残留
     this.lineAnimations.cleanupInactive();
     this.lineAnimations.pauseAll();
   };
 
-  /** 恢复渲染 */
+  /** Resume rendering and unpause animations */
   resume = () => {
     if (this.animationFrameId !== 0) return;
     this.containerResizeObserver.observe(this.container);
@@ -262,16 +295,14 @@ export class LyricRenderer {
     }
     this.lastFrameTimestamp = 0;
     this.needsFullSync = true;
-    // 冻结期间播放进度可能大幅前进，恢复后的首次时间推送若检测到跳变则瞬移布局
     this.snapNextSeek = true;
-    // 恢复时按当前播放时间重新对齐动画 currentTime 后再 play
     if (this.isPlaying) {
       this.lineAnimations.realignActive(this.lines, this.lastProcessedTime);
     }
     this.animationFrameId = requestAnimationFrame(this.onAnimationFrame);
   };
 
-  /** 销毁渲染器 */
+  /** Dispose renderer and tear down observers and listeners */
   dispose = () => {
     cancelAnimationFrame(this.animationFrameId);
     cancelAnimationFrame(this.maskRafId);
@@ -292,36 +323,63 @@ export class LyricRenderer {
   };
 
   /**
-   * 设置歌词数据
-   * @param lines - 歌词行数组
+   * Set new lyric lines and rebuild elements.
+   *
+   * @param lines - Array of lyric lines
    */
   setLyrics = (lines: LyricLine[]) => {
-    // 页面隐藏期间无渲染机会，逐次重建 DOM 纯属浪费；缓冲到恢复可见时一次性应用
     if (!this.isPageVisible) {
       this.pendingHiddenLyrics = lines;
       return;
     }
+    const clonedLines = lines.map((line) => ({
+      ...line,
+      words: line.words ? line.words.map((w) => ({ ...w })) : [],
+    }));
+
+    // Demote orphaned background lines without a preceding main line
+    let consecutiveBgCount = 0;
+    for (let i = 0; i < clonedLines.length; i++) {
+      const line = clonedLines[i];
+      if (!line.isBG) {
+        consecutiveBgCount = 0;
+        continue;
+      }
+      consecutiveBgCount++;
+      if (i === 0 || (consecutiveBgCount > 1 && line.singerRole !== "background")) {
+        line.isBG = false;
+      }
+    }
+
+    syncMainAndBackgroundLines(clonedLines);
+    this.rawLines = clonedLines;
+    const processedLines = this.enableScrollPreroll
+      ? applyScrollPreroll(clonedLines, this.scrollPrerollOptions)
+      : clonedLines.map((line) => ({ ...line }));
+
     const seekTime = this.pendingPlayTime >= 0 ? this.pendingPlayTime : 0;
     this.lineAnimations.cancelAll();
     for (const element of this.lineElements) element.remove();
-    // 重置状态
-    this.lines = lines;
+
+    // Reset internal state
+    this.lines = processedLines;
+    this.hasWordTiming = processedLines.some(hasLyricWordTiming);
     this.activeLineIndex = -1;
     this.activeLineSet.clear();
     this.lastProcessedTime = -1;
     this.userScrollOffset = 0;
     this.interludeState.isActive = false;
-    // 含对唱行时启用左右分栏布局
+
+    // Toggle duet styling if any duet line exists
     this.container.classList.toggle(
       "lp-has-duet",
-      lines.some((line) => line.isDuet),
+      processedLines.some((line) => line.isDuet),
     );
 
-    const lineCount = lines.length;
+    const lineCount = processedLines.length;
 
-    // 初始化弹簧（位置弹簧初始在屏幕外，缩放弹簧初始 97%）
+    // Initialize springs
     const offScreen = Math.max(this.containerHeight * 2, 2000);
-    // bottom-line 重置到屏外，由 calculateLayout 重新定位到末行下方
     this.bottomLineSpring.setPosition(offScreen);
     this.cachedBottomTransform = "";
     this.positionSprings = new Array(lineCount);
@@ -330,7 +388,7 @@ export class LyricRenderer {
       this.positionSprings[i] = new Spring(offScreen);
       const scaleSpring = new Spring(97);
       scaleSpring.updateParams(
-        lines[i].isBG
+        processedLines[i].isBG
           ? { mass: 1, damping: 20, stiffness: 50 }
           : { mass: 2, damping: 25, stiffness: 100 },
       );
@@ -338,14 +396,14 @@ export class LyricRenderer {
     }
     this.applySpringParams();
 
-    // 初始化透明度为非激活值
+    // Initialize alpha values
     this.alphaValues = new Float64Array(lineCount * 2);
     for (let i = 0; i < lineCount; i++) {
       this.alphaValues[i * 2] = this.inactiveAlpha;
       this.alphaValues[i * 2 + 1] = this.inactiveAlpha;
     }
 
-    // 初始化缓存数组
+    // Initialize caches
     this.lineHeights = new Float64Array(lineCount);
     this.cachedTransforms = new Array(lineCount).fill("");
     this.lineWillChange = new Array(lineCount).fill(false);
@@ -356,21 +414,25 @@ export class LyricRenderer {
     this.passValues = new Float64Array(lineCount).fill(1);
     this.cachedPassKeys = new Array(lineCount).fill("");
 
-    this.entranceComplete = false;
+    this.entranceComplete = !this.animateLineTransitions;
 
-    // 构建 DOM
-    const built = buildLineElements(lines, {
+    // Build DOM elements
+    const built = buildLineElements(this.lines, {
       enableEmphasizeEffect: this.enableEmphasizeEffect,
+      emphasizeMinDuration: this.emphasizeMinDuration,
       showTranslation: this.showTranslation,
       showRomanization: this.showRomanization,
+      showRuby: this.showRuby,
+      bgAlwaysBelow: this.bgAlwaysBelow,
     });
     this.lineElements = built.lineElements;
     this.wordMeasurements = built.wordMeasurements;
     this.lineAnimTargets = built.lineAnimTargets;
     this.isBgAbove = built.isBgAbove;
     this.innerElement.appendChild(built.fragment);
+    this.innerElement.appendChild(this.bottomLineEl);
 
-    // 哨兵观察器：监听第一行尺寸变化以检测字体/样式变化
+    // Sentinel observer for font and style changes
     this.sentinelResizeObserver.disconnect();
     this.sentinelElement = null;
     if (lineCount > 0) {
@@ -378,66 +440,76 @@ export class LyricRenderer {
       this.sentinelResizeObserver.observe(this.sentinelElement);
     }
 
-    // 测量尺寸 + 计算 CSS mask
+    // Measure sizes and compute masks
     this.dotsContainerWidth = this.dotsContainer.offsetWidth || 60;
     this.dotsContainerHeight = this.dotsContainer.offsetHeight || 20;
     this.measureLineHeights();
-    // 掩码计算延迟到下一帧，避免与 DOM 构建/行高测量在同一帧内造成帧丢失
+
+    // Defer word mask calculation to next frame to prevent dropped frames during initial mount
     this.maskRafId = requestAnimationFrame(() => {
       measureAndApplyWordMasks(this.wordMeasurements, this.wordFadeWidth, this.lines);
     });
 
-    // 重置时间状态，避免残留旧歌的播放时间影响新歌词定位
     this.pendingPlayTime = -1;
     this.lastProcessedTime = -1;
-    // 重置帧时间戳，避免渲染器空闲后首帧 deltaTime 过大导致弹簧瞬移
     this.lastFrameTimestamp = 0;
 
-    // 初始布局 + 入场动画
+    // Initial layout and entrance animation
     this.handleSeek(seekTime);
     this.calculateLayout(true);
-    this.playEntranceAnimation(this.containerHeight * 0.6);
+    if (this.animateLineTransitions) this.playEntranceAnimation(this.containerHeight * 0.6);
     this.needsFullSync = true;
   };
 
   /**
-   * 推送当前播放时间
-   * @param timeMs - 当前播放时间
+   * Push current playback time.
+   *
+   * @param timeMs - Playback time in milliseconds
    */
   setCurrentTime = (timeMs: number) => {
     this.pendingPlayTime = timeMs;
   };
 
   /**
-   * 设置播放/暂停状态
-   * @param playing - 是否正在播放
+   * Set playback state.
+   *
+   * @param playing - Whether audio is playing
    */
   setPlaying = (playing: boolean) => {
     if (this.isPlaying === playing) return;
     this.isPlaying = playing;
 
-    // 暂停/恢复所有激活行的动画
     if (playing) this.lineAnimations.realignActive(this.lines, this.lastProcessedTime);
     else this.lineAnimations.pauseActive();
 
-    this.calculateLayout(false);
+    this.calculateLayout(false, true);
     this.needsFullSync = true;
   };
 
   /**
-   * 更新渲染器配置
-   * @param config - 部分配置项
+   * Update renderer configuration.
+   *
+   * @param config - Partial renderer config
    */
   setConfig = (config: Partial<RendererConfig>) => {
     this.applyConfig(config);
   };
 
   /**
-   * 应用配置
-   * @param config - 部分配置项
+   * Apply configuration options.
+   *
+   * @param config - Partial renderer config
    */
   private applyConfig = (config: Partial<RendererConfig>) => {
     let layoutDirty = false;
+    if (
+      config.animateLineTransitions != null &&
+      config.animateLineTransitions !== this.animateLineTransitions
+    ) {
+      this.animateLineTransitions = config.animateLineTransitions;
+      this.entranceComplete = true;
+      layoutDirty = true;
+    }
     if (config.alignPosition != null && config.alignPosition !== this.alignPosition) {
       this.alignPosition = config.alignPosition;
       layoutDirty = true;
@@ -448,8 +520,9 @@ export class LyricRenderer {
     }
     if (config.wordFadeWidth != null && config.wordFadeWidth !== this.wordFadeWidth) {
       this.wordFadeWidth = config.wordFadeWidth;
-      if (this.lineElements.length > 0)
+      if (this.lineElements.length > 0) {
         measureAndApplyWordMasks(this.wordMeasurements, this.wordFadeWidth, this.lines);
+      }
     }
     if (config.onLineClick !== undefined) this.lineClickCallback = config.onLineClick ?? null;
     if (config.springConfig) {
@@ -459,18 +532,81 @@ export class LyricRenderer {
     if (config.scrollResetDelay != null) this.scrollResetDelay = config.scrollResetDelay;
     if (config.minInterludeGap != null) this.minInterludeGap = config.minInterludeGap;
     if (config.breatheCycleTarget != null) this.breatheCycleTarget = config.breatheCycleTarget;
-    if (config.alphaAttackSpeed != null) this.alphaAttackSpeed = config.alphaAttackSpeed;
-    if (config.alphaReleaseSpeed != null) this.alphaReleaseSpeed = config.alphaReleaseSpeed;
     if (config.inactiveAlpha != null) this.inactiveAlpha = config.inactiveAlpha;
     if (config.hidePassedLines != null) this.hidePassedLines = config.hidePassedLines;
     if (config.enableBlur != null) this.enableBlur = config.enableBlur;
+    let domRebuildNeeded = false;
+    let needPrerollUpdate = false;
+
     if (config.enableWordHighlight != null) this.enableWordHighlight = config.enableWordHighlight;
-    if (config.enableFloatAnimation != null)
+    if (config.enableFloatAnimation != null) {
       this.enableFloatAnimation = config.enableFloatAnimation;
-    if (config.enableEmphasizeEffect != null)
+    }
+    if (config.enableScale != null && config.enableScale !== this.enableScale) {
+      this.enableScale = config.enableScale;
+      layoutDirty = true;
+    }
+    if (
+      config.enableEmphasizeEffect != null &&
+      config.enableEmphasizeEffect !== this.enableEmphasizeEffect
+    ) {
       this.enableEmphasizeEffect = config.enableEmphasizeEffect;
-    if (config.showTranslation != null) this.showTranslation = config.showTranslation;
-    if (config.showRomanization != null) this.showRomanization = config.showRomanization;
+      domRebuildNeeded = true;
+    }
+    if (config.showTranslation != null && config.showTranslation !== this.showTranslation) {
+      this.showTranslation = config.showTranslation;
+      domRebuildNeeded = true;
+    }
+    if (config.showRomanization != null && config.showRomanization !== this.showRomanization) {
+      this.showRomanization = config.showRomanization;
+      domRebuildNeeded = true;
+    }
+    if (config.showRuby != null && config.showRuby !== this.showRuby) {
+      this.showRuby = config.showRuby;
+      domRebuildNeeded = true;
+    }
+    if (config.bgAlwaysBelow != null && config.bgAlwaysBelow !== this.bgAlwaysBelow) {
+      this.bgAlwaysBelow = config.bgAlwaysBelow;
+      domRebuildNeeded = true;
+    }
+    if (
+      config.enableScrollPreroll != null &&
+      config.enableScrollPreroll !== this.enableScrollPreroll
+    ) {
+      this.enableScrollPreroll = config.enableScrollPreroll;
+      needPrerollUpdate = true;
+    }
+    if (config.scrollPrerollOptions != null) {
+      this.scrollPrerollOptions = {
+        ...this.scrollPrerollOptions,
+        ...config.scrollPrerollOptions,
+      };
+      if (this.enableScrollPreroll) needPrerollUpdate = true;
+    }
+    if (needPrerollUpdate && this.rawLines.length > 0) {
+      this.lines = this.enableScrollPreroll
+        ? applyScrollPreroll(this.rawLines, this.scrollPrerollOptions)
+        : this.rawLines.map((line) => ({ ...line }));
+      domRebuildNeeded = true;
+    }
+    if (config.seekBackwardThreshold != null) {
+      this.seekBackwardThreshold = config.seekBackwardThreshold;
+    }
+    if (config.seekForwardThreshold != null) {
+      this.seekForwardThreshold = config.seekForwardThreshold;
+    }
+    if (
+      config.emphasizeMinDuration != null &&
+      config.emphasizeMinDuration !== this.emphasizeMinDuration
+    ) {
+      this.emphasizeMinDuration = config.emphasizeMinDuration;
+      domRebuildNeeded = true;
+    }
+
+    if (domRebuildNeeded && this.lines.length > 0) {
+      this.rebuildDomInPlace();
+      return;
+    }
 
     if (layoutDirty && this.lineElements.length > 0) {
       this.measureLineHeights();
@@ -479,7 +615,85 @@ export class LyricRenderer {
     }
   };
 
-  /** 测量所有行的 offsetHeight 并缓存到 lineHeights */
+  /** Rebuild DOM in place preserving animation state and spring positions */
+  private rebuildDomInPlace = () => {
+    if (this.lines.length === 0) return;
+    this.lineAnimations.cancelAll();
+    for (const element of this.lineElements) element.remove();
+
+    const built = buildLineElements(this.lines, {
+      enableEmphasizeEffect: this.enableEmphasizeEffect,
+      emphasizeMinDuration: this.emphasizeMinDuration,
+      showTranslation: this.showTranslation,
+      showRomanization: this.showRomanization,
+      showRuby: this.showRuby,
+      bgAlwaysBelow: this.bgAlwaysBelow,
+    });
+    this.lineElements = built.lineElements;
+    this.wordMeasurements = built.wordMeasurements;
+    this.lineAnimTargets = built.lineAnimTargets;
+    this.isBgAbove = built.isBgAbove;
+    this.innerElement.appendChild(built.fragment);
+
+    this.container.classList.toggle(
+      "lp-has-duet",
+      this.lines.some((line) => line.isDuet),
+    );
+    for (const lineIdx of this.activeLineSet) {
+      this.lineElements[lineIdx]?.classList.add("active");
+    }
+    if (this.isPlaying && this.lastProcessedTime >= 0) {
+      this.lineAnimations.realignActive(this.lines, this.lastProcessedTime);
+    }
+
+    this.sentinelResizeObserver.disconnect();
+    this.sentinelElement = null;
+    if (this.lineElements.length > 0) {
+      this.sentinelElement = this.lineElements[0];
+      this.sentinelResizeObserver.observe(this.sentinelElement);
+    }
+
+    this.measureLineHeights();
+    measureAndApplyWordMasks(this.wordMeasurements, this.wordFadeWidth, this.lines);
+
+    // Clear caches and sync transforms to avoid layout jumps
+    this.cachedTransforms.fill("");
+    this.cachedAlphaKeys.fill("");
+    this.cachedBlurKeys.fill("");
+    this.cachedPassKeys.fill("");
+    this.cachedTimeString = "";
+
+    const lineCount = this.lines.length;
+    for (let i = 0; i < lineCount; i++) {
+      const lineEl = this.lineElements[i];
+      if (!lineEl) continue;
+      const y = this.positionSprings[i]?.getCurrentPosition() ?? 0;
+      const s = (this.scaleSprings[i]?.getCurrentPosition() ?? 100) / 100;
+      const tf = `translateY(${y.toFixed(2)}px) scale(${s.toFixed(4)})`;
+      this.cachedTransforms[i] = tf;
+      lineEl.style.transform = tf;
+
+      const blur = this.blurValues[i] || 0;
+      if (blur > 0.01) {
+        lineEl.style.filter = `blur(${(blur * 1.5).toFixed(2)}px)`;
+        this.cachedBlurKeys[i] = blur.toFixed(2);
+      }
+    }
+
+    if (this.hasWordTiming && this.enableWordHighlight && this.lastProcessedTime >= 0) {
+      const timeStr = String(this.lastProcessedTime);
+      this.cachedTimeString = timeStr;
+      for (const lineIdx of this.activeLineSet) {
+        this.lineElements[lineIdx]?.style.setProperty("--t", timeStr);
+      }
+    }
+
+    this.snapVisualState();
+    this.calculateLayout(false);
+    this.needsFullSync = true;
+  };
+
+  /** Measure offsetHeight for all lines and cache in lineHeights */
   private measureLineHeights = () => {
     for (let i = 0; i < this.lineElements.length; i++) {
       this.lineHeights[i] = this.lineElements[i]?.offsetHeight || 40;
@@ -487,16 +701,17 @@ export class LyricRenderer {
   };
 
   /**
-   * 处理播放时间变化，检测激活行的增减
-   * 自动识别 seek：时间倒退 >100ms 或前进 >2000ms
-   * @param currentTime - 当前播放时间（毫秒）
-   * @returns 是否发生了激活行变化
+   * Process playback time and detect active line changes.
+   *
+   * @param currentTime - Current playback time in milliseconds
+   * @returns Whether active lines changed
    */
   private processTime = (currentTime: number): boolean => {
     const isFirst = this.lastProcessedTime < 0;
     const isSeeked =
       !isFirst &&
-      (currentTime < this.lastProcessedTime - 100 || currentTime > this.lastProcessedTime + 2000);
+      (currentTime < this.lastProcessedTime - this.seekBackwardThreshold ||
+        currentTime > this.lastProcessedTime + this.seekForwardThreshold);
     this.lastProcessedTime = currentTime;
 
     if (isFirst || isSeeked) {
@@ -505,57 +720,49 @@ export class LyricRenderer {
       this.handleSeek(currentTime, snap);
       return true;
     }
-    // 恢复后的首次推送未发生跳变
     this.snapNextSeek = false;
 
     const lines = this.lines;
-    const activated: number[] = [];
-    const deactivated = new Set<number>();
+    const activated = this.activatedBuffer;
+    const deactivated = this.deactivatedBuffer;
+    activated.length = 0;
+    deactivated.clear();
+    let bgTransition = false;
 
-    // 检测新激活的行
+    // Check newly activated lines (background lines follow host line)
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (line.isBG) continue;
-      if (
-        line.startTime <= currentTime &&
-        line.endTime > currentTime &&
-        !this.activeLineSet.has(i)
-      ) {
+      if (line.isBG || this.activeLineSet.has(i)) continue;
+
+      if (line.startTime <= currentTime && line.endTime > currentTime) {
         activated.push(i);
-        if (lines[i + 1]?.isBG) activated.push(i + 1);
+        for (let bgIdx = i + 1; lines[bgIdx]?.isBG; bgIdx++) {
+          activated.push(bgIdx);
+          bgTransition = true;
+        }
       }
     }
 
-    // 检测需要停用的行
+    // Check lines that should be deactivated
     for (const lineIdx of this.activeLineSet) {
       const line = lines[lineIdx];
       if (!line) {
         deactivated.add(lineIdx);
         continue;
       }
-      if (line.isBG) {
-        if (!this.activeLineSet.has(lineIdx - 1) || deactivated.has(lineIdx - 1))
-          deactivated.add(lineIdx);
-        continue;
-      }
-      const nextLine = lines[lineIdx + 1];
-      if (nextLine?.isBG) {
-        // 对唱行：计算配对的时间范围
-        const nextMainLine = lines[lineIdx + 2];
-        const pairStart = Math.min(line.startTime, nextLine.startTime);
-        const pairEnd = Math.min(
-          Math.max(line.endTime, nextMainLine?.startTime ?? Number.MAX_VALUE),
-          Math.max(line.endTime, nextLine.endTime),
-        );
-        if (pairStart > currentTime || pairEnd <= currentTime) deactivated.add(lineIdx);
-      } else {
-        if (line.startTime > currentTime || line.endTime <= currentTime) deactivated.add(lineIdx);
+      if (line.isBG) continue;
+
+      if (line.startTime > currentTime || line.endTime <= currentTime) {
+        deactivated.add(lineIdx);
+        for (let bgIdx = lineIdx + 1; lines[bgIdx]?.isBG; bgIdx++) {
+          deactivated.add(bgIdx);
+          bgTransition = true;
+        }
       }
     }
 
     if (activated.length === 0 && deactivated.size === 0) return false;
 
-    // 执行停用/激活
     for (const lineIdx of deactivated) {
       this.activeLineSet.delete(lineIdx);
       this.lineElements[lineIdx]?.classList.remove("active");
@@ -568,39 +775,40 @@ export class LyricRenderer {
     }
 
     if (this.activeLineSet.size > 0) this.activeLineIndex = setMin(this.activeLineSet);
-    this.calculateLayout(false);
+    this.calculateLayout(false, bgTransition);
     return true;
   };
 
   /**
-   * 处理 seek
-   * @param targetTime - 跳转目标时间（毫秒）
-   * @param snap - true 时布局与透明度直接瞬移到目标状态（用于隐藏/冻结恢复）
+   * Handle seek event.
+   *
+   * @param targetTime - Target playback time in milliseconds
+   * @param snap - Whether to snap visual state immediately
    */
   private handleSeek = (targetTime: number, snap = false) => {
     this.userScrollOffset = 0;
     this.isUserScrolling = false;
     clearTimeout(this.scrollResetTimerId);
 
-    // 停用所有当前激活行
     for (const lineIdx of this.activeLineSet) {
       this.lineElements[lineIdx]?.classList.remove("active");
       this.lineAnimations.deactivate(lineIdx);
     }
     this.activeLineSet.clear();
 
-    // 扫描并激活目标时间对应的行
     const lines = this.lines;
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].isBG) continue;
-      if (lines[i].startTime <= targetTime && lines[i].endTime > targetTime) {
+      const line = lines[i];
+      if (line.isBG) continue;
+
+      if (line.startTime <= targetTime && targetTime < line.endTime) {
         this.activeLineSet.add(i);
         this.lineElements[i]?.classList.add("active");
         this.activateLineAnimations(i, targetTime);
-        if (lines[i + 1]?.isBG) {
-          this.activeLineSet.add(i + 1);
-          this.lineElements[i + 1]?.classList.add("active");
-          this.activateLineAnimations(i + 1, targetTime);
+        for (let bgIdx = i + 1; lines[bgIdx]?.isBG; bgIdx++) {
+          this.activeLineSet.add(bgIdx);
+          this.lineElements[bgIdx]?.classList.add("active");
+          this.activateLineAnimations(bgIdx, targetTime);
         }
       }
     }
@@ -608,7 +816,6 @@ export class LyricRenderer {
     if (this.activeLineSet.size > 0) {
       this.activeLineIndex = setMin(this.activeLineSet);
     } else {
-      // 无激活行时，定位到下一个未来行
       const futureIdx = lines.findIndex((line) => line.startTime >= targetTime);
       this.activeLineIndex = futureIdx === -1 ? lines.length : futureIdx;
     }
@@ -617,12 +824,7 @@ export class LyricRenderer {
     if (snap) this.snapVisualState();
   };
 
-  /**
-   * 将所有行的透明度 / pass 直接同步到目标值
-   *
-   * 视口裁剪会让屏外行的插值冻结在旧值（如长期保持激活态的高亮），
-   * 隐藏/冻结恢复后的瞬移布局可能把这些行直接带回视口，需一次性对齐
-   */
+  /** Snap alpha and pass values immediately to targets */
   private snapVisualState = () => {
     const doPass = this.hidePassedLines && this.isPlaying;
     const activeIdx = this.activeLineIndex;
@@ -630,7 +832,8 @@ export class LyricRenderer {
       const lineEl = this.lineElements[i];
       if (!lineEl) continue;
       const isActive = this.activeLineSet.has(i);
-      const isPassed = doPass && (this.lines[i].isBG ? i - 1 < activeIdx : i < activeIdx);
+      const isPassed =
+        doPass && !isActive && (this.lines[i].isBG ? i - 1 < activeIdx : i < activeIdx);
       const bright = isPassed ? 0.0001 : isActive ? 1.0 : this.inactiveAlpha;
       const dark = isPassed ? 0.0001 : this.enableWordHighlight ? this.inactiveAlpha : bright;
       this.alphaValues[i * 2] = bright;
@@ -654,11 +857,13 @@ export class LyricRenderer {
   };
 
   /**
-   * 计算所有行的目标位置和缩放
-   * @param syncImmediate - true 瞬移到目标位置，false 弹簧动画过渡
-   * @param noCascade - true 跳过级联延迟，所有行同步运动（用于 seek）
+   * Compute target positions and scales for all lines.
+   *
+   * @param syncImmediate - Whether to snap positions immediately
+   * @param noCascade - Whether to skip cascading delay
    */
   private calculateLayout = (syncImmediate: boolean, noCascade = false) => {
+    const snapPosition = syncImmediate || !this.animateLineTransitions;
     const viewHeight = this.containerHeight;
     const viewWidth = this.containerWidth;
     const currentTime = this.lastProcessedTime;
@@ -667,7 +872,7 @@ export class LyricRenderer {
     const lineCount = this.positionSprings.length;
     if (lineCount === 0) return;
 
-    // 间奏检测
+    // Detect interlude
     const interlude = detectInterlude(currentTime, targetIdx, lines, this.minInterludeGap);
     const dotsGap = 10;
     if (interlude) {
@@ -678,8 +883,6 @@ export class LyricRenderer {
       this.interludeState.isActive = false;
     }
 
-    // 计算激活行之前的累计高度，确定起始位置
-    // 跳过条件须与下方 collapsedBG 一致：非激活背景行不占空间
     let position = -this.userScrollOffset;
     let heightAccum = 0;
     for (let i = 0; i < targetIdx; i++) {
@@ -688,16 +891,13 @@ export class LyricRenderer {
     }
     position -= heightAccum;
     position += viewHeight * this.alignPosition - (this.lineHeights[targetIdx] || 40) / 2;
-    // 激活主行带置顶背景行时，主行会被背景行下推，整体上移以保持主行居中
     if (this.isBgAbove[targetIdx + 1] && this.activeLineSet.has(targetIdx + 1)) {
       position -= this.lineHeights[targetIdx + 1] || 40;
     }
 
-    // 级联延迟：越远离激活行的行延迟越小，产生波浪效果
     let cascadeDelay = 0;
-    let baseDelay = syncImmediate || noCascade ? 0 : 50;
+    let baseDelay = snapPosition || noCascade ? 0 : 50;
     let dotsInserted = false;
-    // 置顶背景行延后到下一轮迭代摆放，记录其槽位
     let pendingBgIdx = -1;
     let pendingBgY = 0;
 
@@ -707,7 +907,6 @@ export class LyricRenderer {
       const line = lines[i];
       if (!line) continue;
 
-      // 间奏圆点占位
       if (!dotsInserted && interlude && i === interlude[2] + 1) {
         dotsInserted = true;
         position += dotsGap;
@@ -715,28 +914,23 @@ export class LyricRenderer {
         this.interludeState.x = isDuet ? viewWidth - this.dotsContainerWidth : 0;
         this.interludeState.y = position;
         this.interludeState.alignRight = isDuet;
-        // 锚定到下一歌词行
         this.interludeState.anchorIndex = i;
         this.interludeState.anchorOffset = -(this.dotsContainerHeight + dotsGap);
         position += this.dotsContainerHeight + dotsGap;
       }
 
       const isActive = this.activeLineSet.has(i);
-      const targetScale = !isActive && this.isPlaying ? (line.isBG ? 75 : 97) : 100;
-      // 非激活背景行始终折叠：其文字本就不可见（CSS 仅 .active 显示），
-      // 若与播放状态挂钩，暂停时会被看不见的行撑出空隙
+      const targetScale =
+        !isActive && this.isPlaying ? (line.isBG ? 75 : this.enableScale ? 97 : 100) : 100;
       const collapsedBG = line.isBG && !isActive;
 
-      // 默认顺排；置顶背景行排到主行上方
       let lineY = position;
       let advance = collapsedBG ? 0 : this.lineHeights[i] || 40;
       if (i === pendingBgIdx) {
-        // 置顶背景行：用主行处预留的上方槽位，自身不再推进布局
         lineY = pendingBgY;
         advance = 0;
         pendingBgIdx = -1;
       } else if (this.isBgAbove[i + 1]) {
-        // 主行带置顶背景行：背景行在上、主行在下
         const bgIdx = i + 1;
         const bgH = this.lineHeights[bgIdx] || 40;
         const bgSpace = this.activeLineSet.has(bgIdx) ? bgH : 0;
@@ -746,7 +940,7 @@ export class LyricRenderer {
         advance = bgSpace + (this.lineHeights[i] || 40);
       }
 
-      if (syncImmediate) {
+      if (snapPosition) {
         posSpring.setPosition(lineY);
         scaleSpring.setPosition(targetScale);
       } else {
@@ -762,15 +956,15 @@ export class LyricRenderer {
       }
     }
 
-    // bottom-line（歌词制作者等）紧随末行下方
     const bottomY = position + dotsGap;
-    if (syncImmediate) this.bottomLineSpring.setPosition(bottomY);
+    if (snapPosition) this.bottomLineSpring.setPosition(bottomY);
     else this.bottomLineSpring.setTargetPosition(bottomY, cascadeDelay);
   };
 
   /**
-   * 入场动画：从底部升起 + 缩放恢复
-   * @param offset - 初始偏移距离（px）
+   * Play initial entrance animation.
+   *
+   * @param offset - Initial vertical offset in px
    */
   private playEntranceAnimation = (offset: number) => {
     for (let i = 0; i < this.positionSprings.length; i++) {
@@ -783,21 +977,20 @@ export class LyricRenderer {
       scaleSpring.setPosition(targetScale * 0.9);
       scaleSpring.setTargetPosition(targetScale, i * 40);
     }
-    // bottom-line 入场
     const bottomTarget = this.bottomLineSpring.getCurrentPosition();
     this.bottomLineSpring.setPosition(bottomTarget + offset);
     this.bottomLineSpring.setTargetPosition(bottomTarget, this.positionSprings.length * 40);
   };
 
   /**
-   * rAF 回调
-   * @param timestamp - 当前时间戳
+   * RequestAnimationFrame render loop callback.
+   *
+   * @param timestamp - High resolution frame timestamp
    */
   private onAnimationFrame = (timestamp: number) => {
     this.animationFrameId = requestAnimationFrame(this.onAnimationFrame);
     if (!this.isPageVisible) return;
 
-    // 计算帧间隔，并夹紧上限避免 tab 后台 / 长时间冻结后的首帧 deltaTime 过大
     const rawDelta = this.lastFrameTimestamp ? timestamp - this.lastFrameTimestamp : 16;
     const deltaTime = rawDelta > 100 ? 100 : rawDelta;
     this.lastFrameTimestamp = timestamp;
@@ -805,14 +998,12 @@ export class LyricRenderer {
     const lineCount = this.positionSprings.length;
     if (lineCount === 0) return;
 
-    // 消费播放时间，检测激活行变化
     const playTime = this.pendingPlayTime;
     if (playTime >= 0 && playTime !== this.lastProcessedTime) {
       if (this.processTime(playTime)) this.needsFullSync = true;
     }
 
-    // 更新激活行的 --t CSS 变量（驱动逐字掩码位移）
-    if (this.enableWordHighlight && playTime >= 0) {
+    if (this.hasWordTiming && this.enableWordHighlight && playTime >= 0) {
       const timeStr = String(playTime);
       if (timeStr !== this.cachedTimeString) {
         this.cachedTimeString = timeStr;
@@ -822,7 +1013,6 @@ export class LyricRenderer {
       }
     }
 
-    // 推进弹簧 + 写入 transform
     const viewHeight = this.containerHeight;
     const isFullSync = this.needsFullSync;
     this.needsFullSync = false;
@@ -836,15 +1026,13 @@ export class LyricRenderer {
       const yPos = posSpring.getCurrentPosition();
       const scale = scaleSpring.getCurrentPosition() / 100;
       const inView = yPos >= -500 && yPos <= viewHeight + 500;
-      // 合成层按需提升：仅视口附近的行挂 will-change
+
       if (this.lineWillChange[i] !== inView) {
         this.lineWillChange[i] = inView;
         this.lineElements[i].style.willChange = inView ? "transform, filter" : "";
       }
-      // 视口裁剪：屏幕外行跳过 transform 写入
+
       if (!isFullSync && !inView) {
-        // 弹簧一帧内飞出裁剪带时，DOM 可能残留在视口内（seek 伪影），
-        // 离带首帧按弹簧当前位置写一次终位，确保 DOM 同步移出视口
         if (!this.lineCulled[i]) {
           this.lineCulled[i] = true;
           const culledTransform = `translateY(${yPos.toFixed(1)}px) scale(${scale.toFixed(4)})`;
@@ -861,9 +1049,8 @@ export class LyricRenderer {
       }
     }
 
-    // bottom-line 随弹簧平滑移动；无内容或屏外时跳过
     this.bottomLineSpring.update(deltaTime);
-    if (this.bottomLineEl.childElementCount > 0) {
+    if (this.bottomLineEl.childNodes.length > 0) {
       const bottomY = this.bottomLineSpring.getCurrentPosition();
       const bottomInView = bottomY >= -500 && bottomY <= viewHeight + 500;
       if (this.bottomWillChange !== bottomInView) {
@@ -871,7 +1058,6 @@ export class LyricRenderer {
         this.bottomLineEl.style.willChange = bottomInView ? "transform, filter" : "";
       }
       if (!isFullSync && !bottomInView) {
-        // 同歌词行：离带首帧写一次终位，防止 DOM 残留在视口内
         if (!this.bottomCulled) {
           this.bottomCulled = true;
           const culledTransform = `translateY(${bottomY.toFixed(1)}px)`;
@@ -888,7 +1074,6 @@ export class LyricRenderer {
       }
     }
 
-    // 入场完成检测
     if (!this.entranceComplete) {
       let allSettled = true;
       for (let i = 0; i < lineCount; i++) {
@@ -900,10 +1085,14 @@ export class LyricRenderer {
       this.entranceComplete = allSettled;
     }
 
-    // 透明度 / pass / 模糊
     const frameDeltaSec = (deltaTime || 16) / 1000;
-    const attackFactor = 1 - Math.exp(-this.alphaAttackSpeed * frameDeltaSec);
-    const releaseFactor = 1 - Math.exp(-this.alphaReleaseSpeed * frameDeltaSec);
+    const attackFactor = this.animateLineTransitions
+      ? 1 - Math.exp(-this.alphaAttackSpeed * frameDeltaSec)
+      : 1;
+    const releaseFactor = this.animateLineTransitions
+      ? 1 - Math.exp(-this.alphaReleaseSpeed * frameDeltaSec)
+      : 1;
+    const brightenFactor = this.hasWordTiming ? attackFactor : releaseFactor;
     const blurFactor = 1 - Math.exp(-12 * frameDeltaSec);
     const halfInactive = this.inactiveAlpha * 0.5;
     const doPass = this.hidePassedLines && this.isPlaying;
@@ -917,9 +1106,11 @@ export class LyricRenderer {
 
       const isActive = this.activeLineSet.has(i);
       const isPassed =
-        doPass && !this.isUserScrolling && (this.lines[i].isBG ? i - 1 < activeIdx : i < activeIdx);
+        doPass &&
+        !this.isUserScrolling &&
+        !isActive &&
+        (this.lines[i].isBG ? i - 1 < activeIdx : i < activeIdx);
 
-      // alpha：亮色（--ba）和暗色（--da）分别插值
       const alphaIdx = i * 2;
       const targetBright = isPassed ? 0.0001 : isActive ? 1.0 : this.inactiveAlpha;
       let brightValue = this.alphaValues[alphaIdx];
@@ -930,7 +1121,7 @@ export class LyricRenderer {
           !isPassed && brightValue < halfInactive
             ? releaseFactor
             : targetBright > brightValue
-              ? attackFactor
+              ? brightenFactor
               : releaseFactor;
         brightValue += (targetBright - brightValue) * factor;
       }
@@ -955,7 +1146,6 @@ export class LyricRenderer {
       }
       this.alphaValues[alphaIdx + 1] = darkValue;
 
-      // 缓存对比，仅变化时写入 DOM
       const brightStr = brightValue.toFixed(3);
       const darkStr = darkValue.toFixed(3);
       const alphaKey = brightStr + darkStr;
@@ -966,7 +1156,6 @@ export class LyricRenderer {
         lineEl.style.setProperty("--da", darkStr);
       }
 
-      // pass：已播放行淡出
       if (doPass || this.passValues[i] < 0.999) {
         const targetPass = isPassed ? 0.0001 : 1;
         let passValue = this.passValues[i];
@@ -980,7 +1169,6 @@ export class LyricRenderer {
         }
       }
 
-      // blur：逐行模糊，距激活行越远越模糊
       if (doBlur || this.blurValues[i] > 0.01) {
         let targetBlur = 0;
         if (doBlur && !blurSuppressed && !isActive) {
@@ -993,7 +1181,6 @@ export class LyricRenderer {
         const blurKey = blurCurrent.toFixed(2);
         if (this.cachedBlurKeys[i] !== blurKey) {
           this.cachedBlurKeys[i] = blurKey;
-          // 仅在确有模糊时挂 filter，归零时移除，避免非模糊行常驻 filter 合成层
           const lineStyle = this.lineElements[i].style;
           if (blurCurrent > 0.01) lineStyle.filter = `blur(${(blurCurrent * 1.5).toFixed(2)}px)`;
           else lineStyle.removeProperty("filter");
@@ -1001,7 +1188,6 @@ export class LyricRenderer {
       }
     }
 
-    // 间奏圆点 Y 跟随锚定行弹簧
     if (this.interludeState.isActive) {
       const anchorSpring = this.positionSprings[this.interludeState.anchorIndex];
       if (anchorSpring) {
@@ -1009,7 +1195,7 @@ export class LyricRenderer {
           anchorSpring.getCurrentPosition() + this.interludeState.anchorOffset;
       }
     }
-    // 间奏圆点呼吸动画
+
     renderInterludeDots(
       playTime,
       this.interludeState,
@@ -1021,9 +1207,10 @@ export class LyricRenderer {
   };
 
   /**
-   * 为指定行按需创建动画并播放（懒创建：仅在行激活时调用）
-   * @param lineIndex - 行索引
-   * @param currentTime - 当前播放时间（毫秒）
+   * Lazily activate line animations.
+   *
+   * @param lineIndex - Line index
+   * @param currentTime - Current playback time in milliseconds
    */
   private activateLineAnimations = (lineIndex: number, currentTime: number) => {
     this.lineAnimations.activate(
@@ -1040,24 +1227,26 @@ export class LyricRenderer {
   };
 
   /**
-   * 歌词行点击
-   * @param event - 鼠标事件
+   * Handle line click event.
+   *
+   * @param event - Mouse click event
    */
   private handleLineClick = (event: MouseEvent) => {
     if (!this.lineClickCallback) return;
     const lineEl = (event.target as HTMLElement).closest(".lp-line") as HTMLDivElement | null;
     if (!lineEl) return;
     const lineIdx = this.lineElements.indexOf(lineEl);
-    if (lineIdx !== -1 && this.lines[lineIdx])
+    if (lineIdx !== -1 && this.lines[lineIdx]) {
       this.lineClickCallback(this.lines[lineIdx].startTime);
+    }
   };
 
   /**
-   * 应用用户滚动偏移并设置回弹定时器
-   * @param deltaY - 滚动偏移量
+   * Apply user scrolling offset and set reset timer.
+   *
+   * @param deltaY - Scroll delta in px
    */
   private applyUserScroll = (deltaY: number) => {
-    // 首次进入滚动时清理残留动画，减少合成开销
     if (!this.isUserScrolling) this.lineAnimations.cleanupInactive();
     this.userScrollOffset += deltaY;
     this.isUserScrolling = true;
@@ -1100,7 +1289,6 @@ export class LyricRenderer {
     this.isHovering = true;
   };
 
-  /** 鼠标离开：恢复模糊 + 回弹滚动位置 */
   private handleMouseLeave = () => {
     this.isHovering = false;
     if (this.isUserScrolling) {
@@ -1111,7 +1299,6 @@ export class LyricRenderer {
     }
   };
 
-  /** 容器尺寸变化：重新测量 + 重算掩码 + 重新布局 */
   private handleContainerResize = () => {
     const newWidth = this.container.clientWidth;
     const newHeight = this.container.clientHeight;
@@ -1120,7 +1307,6 @@ export class LyricRenderer {
     this.containerHeight = newHeight;
     this.measureLineHeights();
     measureAndApplyWordMasks(this.wordMeasurements, this.wordFadeWidth, this.lines);
-    // 入场动画期间跳过 calculateLayout，避免 setPosition 瞬移破坏弹簧入场
     if (!this.entranceComplete) {
       this.needsFullSync = true;
       return;
@@ -1129,14 +1315,12 @@ export class LyricRenderer {
     this.needsFullSync = true;
   };
 
-  /** 哨兵行尺寸变化（字体/样式变化时触发） */
   private handleSentinelResize = () => {
     if (this.lineElements.length === 0) return;
     this.dotsContainerWidth = this.dotsContainer.offsetWidth || 60;
     this.dotsContainerHeight = this.dotsContainer.offsetHeight || 20;
     this.measureLineHeights();
     measureAndApplyWordMasks(this.wordMeasurements, this.wordFadeWidth, this.lines);
-    // 入场动画期间跳过 calculateLayout，避免 setPosition 瞬移破坏弹簧入场
     if (!this.entranceComplete) {
       this.needsFullSync = true;
       return;
@@ -1145,16 +1329,14 @@ export class LyricRenderer {
     this.needsFullSync = true;
   };
 
-  /** 取 bottom-line 容器 */
+  /** Get bottom credit line HTML container */
   getBottomLineElement = (): HTMLElement => this.bottomLineEl;
 
-  /** 页面可见性变化：不可见时跳过渲染，恢复时清理残留动画并等待新的时间推送重新对齐 */
   private handleVisibilityChange = () => {
     this.isPageVisible = !document.hidden;
     if (!this.isPageVisible) return;
     if (this.animationFrameId === 0) return;
     this.lastFrameTimestamp = 0;
-    // 隐藏期间缓冲的歌词此刻应用，内部完成测量、布局与动画清理
     if (this.pendingHiddenLyrics) {
       const pendingLines = this.pendingHiddenLyrics;
       this.pendingHiddenLyrics = null;
@@ -1165,17 +1347,13 @@ export class LyricRenderer {
     this.lineAnimations.cleanupInactive();
     this.measureLineHeights();
     if (this.entranceComplete) this.calculateLayout(true);
-    // 检测到跳变则瞬移布局，避免旧歌词行残留
     this.snapNextSeek = true;
     this.needsFullSync = true;
   };
 
-  /** 将当前弹簧参数应用到所有弹簧实例 */
   private applySpringParams = () => {
     const config = this.springParams;
     for (const spring of this.positionSprings) spring.updateParams(config);
     this.bottomLineSpring.updateParams(config);
-    for (const spring of this.scaleSprings)
-      spring.updateParams({ mass: 2, damping: 25, stiffness: 100 });
   };
 }

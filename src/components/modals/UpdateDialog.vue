@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { marked } from "marked";
+import { renderSafeMarkdown } from "@/utils/markdown";
 import { useUpdateStore } from "@/stores/update";
 import { APP_VERSION, IS_APPX } from "@/utils/config";
 import { formatFileSize } from "@/utils/format";
@@ -9,9 +9,7 @@ const update = useUpdateStore();
 
 /** release notes 渲染为 HTML */
 const notesHtml = computed(() =>
-  update.meta?.releaseNotes
-    ? (marked.parse(update.meta.releaseNotes, { async: false }) as string)
-    : "",
+  update.meta?.releaseNotes ? renderSafeMarkdown(update.meta.releaseNotes) : "",
 );
 
 /** 发布日期（本地化，空/非法则不显示） */
@@ -28,6 +26,7 @@ const releaseDateText = computed(() => {
     :open="update.dialogOpen"
     :title="t('update.dialogTitle')"
     width="520px"
+    destroy-on-close
     @update:open="update.dialogOpen = $event"
   >
     <div class="flex flex-col gap-4">

@@ -6,7 +6,7 @@ import { useStatusStore } from "@/stores/status";
 import { useDownloadStore } from "@/stores/download";
 import { useDownload } from "@/composables/useDownload";
 import { dialog } from "@/composables/useDialog";
-import { isLosslessQuality, getQualityLabel } from "@/utils/quality";
+import { isLosslessQuality, getQualityDescription, getQualityLabel } from "@/utils/quality";
 import { formatTime } from "@/utils/time";
 import { formatFileSize } from "@/utils/format";
 import * as player from "@/core/player";
@@ -152,8 +152,11 @@ defineExpose({ playAll });
           @dblclick="isDone(item) ? playTask(item) : undefined"
         >
           <!-- 序号 / 状态图标 -->
-          <div
-            class="w-8 shrink-0 flex items-center justify-center relative"
+          <button
+            type="button"
+            class="w-8 shrink-0 flex items-center justify-center relative border-none bg-transparent p-0 rounded focus-visible:outline-2 focus-visible:outline-primary"
+            :disabled="!isDone(item)"
+            :aria-label="t(isPlaying(item) && status.isPlaying ? 'player.pause' : 'player.play')"
             :class="isPlaying(item) ? 'text-primary' : 'text-on-surface-variant'"
             @click.stop="onIndexClick(item)"
           >
@@ -182,10 +185,10 @@ defineExpose({ playAll });
               />
               <IconLucideDownload v-else class="size-4" />
             </template>
-          </div>
+          </button>
           <!-- 信息 -->
           <div class="flex-1 min-w-0 flex items-center gap-3">
-            <SImg :src="item.track.cover" class="size-12 rounded-lg shrink-0" />
+            <SImg :src="item.track.cover" class="size-12 rounded shrink-0" />
             <div class="flex-1 min-w-0">
               <div class="flex items-baseline gap-1.5 min-w-0">
                 <span
@@ -206,6 +209,7 @@ defineExpose({ playAll });
               >
                 <span
                   v-if="item.track.quality"
+                  :title="getQualityDescription(item.track.quality)"
                   class="shrink-0 px-1 rounded text-[10px] leading-[18px] font-bold border border-solid"
                   :class="
                     isLosslessQuality(item.track.quality)
@@ -293,8 +297,8 @@ defineExpose({ playAll });
                 variant="ghost"
                 circle
                 size="small"
-                :title="t('download.deleteFile')"
-                @click="confirmDelete(item)"
+                :title="item.received ? t('download.deleteFile') : t('download.remove')"
+                @click="item.received ? confirmDelete(item) : downloadStore.remove(item.taskId)"
               >
                 <template #icon><IconLucideTrash2 /></template>
               </SButton>

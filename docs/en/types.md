@@ -22,6 +22,7 @@ The `track` payload for [`trackChange`](/en/plugins/control#playback-events) and
 | `originalId`    | `string?`                          | Server-native track ID                 |
 | `title`         | `string`                           | Title                                  |
 | `comment`       | `string?`                          | Comment or subtitle                    |
+| `genre`         | `string?`                          | Genre                                  |
 | `artists`       | [`Artist[]`](#artist)              | Artists                                |
 | `album`         | [`Album`](#album)`?`               | Album                                  |
 | `track`         | `number?`                          | Track number                           |

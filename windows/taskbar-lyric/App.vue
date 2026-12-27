@@ -10,6 +10,7 @@ import TaskbarLyricLine from "./components/TaskbarLyricLine.vue";
 import { pickPrimaryIndex } from "@shared/utils/lyricSync";
 import { useNowPlayingSync } from "@windows/shared/composables/useNowPlayingSync";
 import { formatArtists } from "@shared/utils/track";
+import { getLineText } from "@shared/utils/lyrics";
 
 const config = reactive<TaskbarLyricSettings>({
   position: "auto",
@@ -125,7 +126,7 @@ const currentLine = computed<LyricLine | null>(() => {
 const hasLyric = computed(() => lyric.value.length > 0 && primaryIndex.value >= 0);
 
 const titleText = computed<string>(() => track.value?.title ?? "SPlayer Next");
-const artistsText = computed<string>(() => formatArtists(track.value?.artists) || "未知艺术家");
+const artistsText = computed<string>(() => formatArtists(track.value?.artists) || "Unknown Artist");
 
 const effectiveTheme = computed<"light" | "dark">(() => {
   if (config.colorMode === "light") return "light";
@@ -149,7 +150,7 @@ const items = computed<RenderItem[]>(() => {
       {
         key: `line-${idx}`,
         role: "primary",
-        text: line.words.map((w) => w.word).join(""),
+        text: getLineText(line),
         line,
       },
     ];
@@ -163,7 +164,7 @@ const items = computed<RenderItem[]>(() => {
           list.push({
             key: `line-${idx + 1}`,
             role: "secondary",
-            text: next.words.map((w) => w.word).join(""),
+            text: getLineText(next),
             line: next,
           });
         }

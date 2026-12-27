@@ -13,6 +13,7 @@ interface TrackRow {
   cue_start_ms: number | null;
   cue_end_ms: number | null;
   title: string;
+  isrc: string | null;
   track?: number;
   artists: string;
   album: string | null;
@@ -51,6 +52,7 @@ const rowToTrack = (row: TrackRow): Track => {
     cueStartMs: row.cue_start_ms ?? undefined,
     cueEndMs: row.cue_end_ms ?? undefined,
     title: row.title,
+    isrc: row.isrc ?? undefined,
     track: row.track ?? undefined,
     artists: JSON.parse(row.artists) as Artist[],
     album: row.album ? (JSON.parse(row.album) as Album) : undefined,
@@ -128,6 +130,7 @@ export interface UpsertTrack {
   cueStartMs?: number;
   cueEndMs?: number;
   title: string;
+  isrc?: string;
   track?: number;
   artists: Artist[];
   album?: Album;
@@ -148,10 +151,32 @@ export const upsertTracks = (tracks: UpsertTrack[]): void => {
   if (tracks.length === 0) return;
   const d = getDb();
   const stmt = d.prepare(`
-    INSERT OR REPLACE INTO tracks
-      (id, path, cue_path, cue_audio_path, cue_start_ms, cue_end_ms, title, track, artists, album, duration, cover, codec, sample_rate, bit_rate, channels, bits_per_sample, file_size, file_mtime, file_ctime, scanned_at)
+    INSERT INTO tracks
+      (id, path, cue_path, cue_audio_path, cue_start_ms, cue_end_ms, title, isrc, track, artists, album, duration, cover, codec, sample_rate, bit_rate, channels, bits_per_sample, file_size, file_mtime, file_ctime, scanned_at)
     VALUES
-      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      path = excluded.path,
+      cue_path = excluded.cue_path,
+      cue_audio_path = excluded.cue_audio_path,
+      cue_start_ms = excluded.cue_start_ms,
+      cue_end_ms = excluded.cue_end_ms,
+      title = excluded.title,
+      isrc = excluded.isrc,
+      track = excluded.track,
+      artists = excluded.artists,
+      album = excluded.album,
+      duration = excluded.duration,
+      cover = excluded.cover,
+      codec = excluded.codec,
+      sample_rate = excluded.sample_rate,
+      bit_rate = excluded.bit_rate,
+      channels = excluded.channels,
+      bits_per_sample = excluded.bits_per_sample,
+      file_size = excluded.file_size,
+      file_mtime = excluded.file_mtime,
+      file_ctime = excluded.file_ctime,
+      scanned_at = excluded.scanned_at
   `);
   const now = Date.now();
   const tx = d.transaction(() => {
@@ -164,6 +189,7 @@ export const upsertTracks = (tracks: UpsertTrack[]): void => {
         t.cueStartMs ?? null,
         t.cueEndMs ?? null,
         t.title,
+        t.isrc ?? null,
         t.track ?? null,
         JSON.stringify(t.artists),
         t.album ? JSON.stringify(t.album) : null,
@@ -188,10 +214,10 @@ export const upsertTracks = (tracks: UpsertTrack[]): void => {
 export const getCueTrackPathsByDirs = (dirs: string[]): string[] => {
   if (dirs.length === 0) return [];
   const rows: { path: string }[] = [];
-  const stmt = getDb().prepare("SELECT path FROM tracks WHERE cue_path LIKE ?");
+  const stmt = getDb().prepare("SELECT path FROM tracks WHERE cue_path LIKE ? ESCAPE '\\'");
   for (const dir of dirs) {
     const prefix = dir.endsWith("/") || dir.endsWith("\\") ? dir : dir + path.sep;
-    rows.push(...(stmt.all(prefix + "%") as { path: string }[]));
+    rows.push(...(stmt.all(prefix.replace(/[%_\\]/g, "\\$&") + "%") as { path: string }[]));
   }
   return rows.map((row) => row.path);
 };
@@ -217,9 +243,39 @@ export const deleteTracksByPaths = (paths: string[]): void => {
   tx();
 };
 
-/** 模糊搜索曲目（title / artists / album） */
+/** 将用户查询词转为安全且支持前缀匹配的 FTS5 查询表达式 */
+export const sanitizeFts5Query = (query: string): string => {
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return "";
+  return tokens.map((token) => `"${token.replace(/"/g, '""')}"*`).join(" ");
+};
+
+/** 模糊搜索曲目（优先基于 FTS5 全文索引匹配，无结果或异常时自动降级为 LIKE 模糊搜索） */
 export const searchTracks = (query: string): Track[] => {
-  const escaped = query.replace(/[%_\\]/g, "\\$&");
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const ftsPattern = sanitizeFts5Query(trimmed);
+  if (ftsPattern) {
+    try {
+      const ftsRows = getDb()
+        .prepare(
+          `SELECT t.* FROM tracks t
+           JOIN tracks_fts f ON t.id = f.id
+           WHERE tracks_fts MATCH ? AND ${excludeCueContainer("t.path")}
+           ORDER BY rank`,
+        )
+        .all(ftsPattern) as TrackRow[];
+
+      if (ftsRows.length > 0) {
+        return ftsRows.map(rowToTrack);
+      }
+    } catch {
+      // FTS 语法解析异常或虚拟表尚未就绪时降级回退
+    }
+  }
+
+  const escaped = trimmed.replace(/[%_\\]/g, "\\$&");
   const pattern = `%${escaped}%`;
   const rows = getDb()
     .prepare(
@@ -232,7 +288,8 @@ export const searchTracks = (query: string): Track[] => {
 /** 删除指定目录下的所有曲目 */
 export const deleteTracksByDir = (dir: string): void => {
   const prefix = dir.endsWith("/") || dir.endsWith("\\") ? dir : dir + path.sep;
-  const patterns = [prefix + "%", prefix + "%", prefix + "%"];
+  const pattern = prefix.replace(/[%_\\]/g, "\\$&") + "%";
+  const patterns = [pattern, pattern, pattern];
   const database = getDb();
   database.transaction(() => {
     database
@@ -240,12 +297,15 @@ export const deleteTracksByDir = (dir: string): void => {
         `DELETE FROM playlist_tracks
          WHERE playlist_id IN (SELECT id FROM playlists WHERE type = 'local')
            AND track_id IN (
-             SELECT id FROM tracks WHERE path LIKE ? OR cue_path LIKE ? OR cue_audio_path LIKE ?
+             SELECT id FROM tracks WHERE path LIKE ? ESCAPE '\\'
+               OR cue_path LIKE ? ESCAPE '\\' OR cue_audio_path LIKE ? ESCAPE '\\'
            )`,
       )
       .run(...patterns);
     database
-      .prepare("DELETE FROM tracks WHERE path LIKE ? OR cue_path LIKE ? OR cue_audio_path LIKE ?")
+      .prepare(
+        "DELETE FROM tracks WHERE path LIKE ? ESCAPE '\\' OR cue_path LIKE ? ESCAPE '\\' OR cue_audio_path LIKE ? ESCAPE '\\'",
+      )
       .run(...patterns);
   })();
 };
@@ -372,9 +432,16 @@ export const getLibraryStats = (): LibraryStats => {
 /** 按 ID 批量获取曲目 */
 export const getTracksByIds = (ids: string[]): Track[] => {
   if (ids.length === 0) return [];
-  const placeholders = ids.map(() => "?").join(",");
-  const rows = getDb()
-    .prepare(`SELECT * FROM tracks WHERE id IN (${placeholders})`)
-    .all(...ids) as TrackRow[];
+  const uniqueIds = [...new Set(ids)];
+  const rows: TrackRow[] = [];
+  for (let offset = 0; offset < uniqueIds.length; offset += 500) {
+    const batch = uniqueIds.slice(offset, offset + 500);
+    const placeholders = batch.map(() => "?").join(",");
+    rows.push(
+      ...(getDb()
+        .prepare(`SELECT * FROM tracks WHERE id IN (${placeholders})`)
+        .all(...batch) as TrackRow[]),
+    );
+  }
   return rows.map(rowToTrack);
 };

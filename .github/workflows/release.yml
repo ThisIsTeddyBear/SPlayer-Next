@@ -1,5 +1,5 @@
-# tag（v*）触发
-# 各架构原生 runner 构建 → 合并清单 → 创建 GitHub 草稿 Release
+# Triggered by tag (v*) push or manual dispatch
+# Native runner builds per arch -> merge manifests -> create GitHub Release
 name: Release
 
 on:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的标签（例如 v1.1.0-beta.1 或 v1.1.0-alpha.1）"
+        description: "Release tag (e.g. v2.0.0 or v2.1.0-beta.1)"
         required: true
         type: string
 
@@ -20,14 +20,39 @@ env:
   NODE_VERSION: 22.x
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
-# 同一个 tag 的发布串行执行，避免并发上传资源产生竞态
+# Serialize releases for the same tag to avoid race conditions when uploading assets
 concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
-  # 各平台/架构在对应的原生 runner 上独立构建
+  validate:
+    name: Release validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prettier --check .
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm docs:build
+      - run: pnpm exec electron-vite build
+      - run: xvfb-run --auto-servernum pnpm test:preload --no-sandbox
+
+  # Independent builds on native runners for each platform/architecture
   build:
+    needs: validate
     name: Build on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -65,6 +90,7 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -72,15 +98,15 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/audio-engine -> target\nnative/audio-capture -> target\nnative/media-ctrl -> target"
+          workspaces: ". -> target"
 
-      # 校验标签、版本和更新通道
+      # Verify tag, version, and update channel
       - name: Verify release metadata
         shell: bash
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "v$VERSION" != "$RELEASE_TAG" ]; then
-            echo "标签 $RELEASE_TAG 与 package.json 版本 v$VERSION 不一致"
+            echo "Tag $RELEASE_TAG does not match package.json version v$VERSION"
             exit 1
           fi
           case "$VERSION" in
@@ -91,7 +117,7 @@ jobs:
               echo "UPDATE_CHANNEL=beta" >> "$GITHUB_ENV"
               ;;
             *-*)
-              echo "不支持的预发布版本格式: $VERSION"
+              echo "Unsupported prerelease version format: $VERSION"
               exit 1
               ;;
             *)
@@ -99,8 +125,8 @@ jobs:
               ;;
           esac
 
-      # Linux: 安装系统构建/打包依赖
-      - name: 安装系统依赖 (Linux)
+      # Linux: Install build and packaging dependencies
+      - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -108,27 +134,21 @@ jobs:
             libasound2-dev libdbus-1-dev libpipewire-0.3-dev libpulse-dev pkg-config clang \
             rpm libarchive-tools
 
-      # 清理旧构建产物
-      - name: Clean workspace on Windows
-        if: runner.os == 'Windows'
-        run: |
-          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
-          if (Test-Path out) { Remove-Item -Recurse -Force out }
-
-      - name: Clean workspace on macOS & Linux
-        if: runner.os != 'Windows'
+      # Clean old build artifacts
+      - name: Clean workspace
+        shell: bash
         run: rm -rf dist out
 
-      # CI 不需要国内镜像
-      - name: 移除 .npmrc
+      # Remove .npmrc in CI
+      - name: Remove .npmrc
         shell: bash
         run: rm -f .npmrc
 
-      # 安装项目依赖
+      # Install project dependencies
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
-      # 仅构建本机架构
+      # Build native architecture
       - name: Build ${{ matrix.name }}
         shell: bash
         env:
@@ -146,7 +166,8 @@ jobs:
               pnpm build:mac --x64 --publish never
               ;;
             macos-arm64)
-              pnpm build:mac --arm64 --publish never
+              lipo node_modules/electron/dist/Electron.app/Contents/MacOS/Electron -verify_arch arm64
+              pnpm build:mac --arm64 --publish never --config.electronDist=node_modules/electron/dist
               ;;
             linux-x64)
               pnpm build:linux --x64 --publish never
@@ -166,7 +187,7 @@ jobs:
           name: SPlayer-Next-${{ matrix.name }}
           path: dist/*.*
 
-  # 合并多架构更新清单并创建 GitHub 草稿 Release
+  # Merge multi-arch update manifests and create GitHub Release
   release:
     name: Create GitHub Release
     needs: build
@@ -189,7 +210,7 @@ jobs:
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "v$VERSION" != "$RELEASE_TAG" ]; then
-            echo "标签 $RELEASE_TAG 与 package.json 版本 v$VERSION 不一致"
+            echo "Tag $RELEASE_TAG does not match package.json version v$VERSION"
             exit 1
           fi
           case "$VERSION" in
@@ -200,7 +221,7 @@ jobs:
               echo "UPDATE_CHANNEL=beta" >> "$GITHUB_ENV"
               ;;
             *-*)
-              echo "不支持的预发布版本格式: $VERSION"
+              echo "Unsupported prerelease version format: $VERSION"
               exit 1
               ;;
             *)
@@ -214,7 +235,7 @@ jobs:
         with:
           path: artifacts
 
-      # 整理待发布资源
+      # Prepare release assets
       - name: Prepare release assets
         shell: bash
         run: |
@@ -223,18 +244,33 @@ jobs:
             node --test .github/scripts/prepare-release-assets.test.cjs
           NODE_PATH="$RUNNER_TEMP/jsyaml/node_modules" \
             node .github/scripts/prepare-release-assets.cjs artifacts release-assets "$APP_VERSION"
-          echo "待发布资源："
+          echo "Assets to publish:"
           ls -1 release-assets
 
-      # 用官方 gh CLI 确定性创建 Release
-      # 正式版保持草稿，预览版直接发布为 prerelease
+      # Deterministically create Release with official gh CLI
+      # Stable releases are kept as draft, prereleases are published directly
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # 重跑场景：若同名 release 已存在则先删除，避免脏状态（保留 tag）
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$UPDATE_CHANNEL" = "latest" ]; then
+            awk -v version="$APP_VERSION" '
+              $0 == "## " version { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+            if ! grep -q '[^[:space:]]' release-notes.md; then
+              echo "Missing changelog entry for $APP_VERSION"
+              exit 1
+            fi
+          fi
+          # Re-run handling: replace unpublished drafts while protecting published releases
+          if DRAFT="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$DRAFT" != "true" ]; then
+              echo "Release $RELEASE_TAG is already published"
+              exit 1
+            fi
             gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
           if [ "$UPDATE_CHANNEL" != "latest" ]; then
@@ -248,8 +284,8 @@ jobs:
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "$RELEASE_TAG" \
-              --generate-notes \
+              --title "SPlayer-Next $APP_VERSION" \
+              --notes-file release-notes.md \
               --verify-tag \
               --draft \
               release-assets/*

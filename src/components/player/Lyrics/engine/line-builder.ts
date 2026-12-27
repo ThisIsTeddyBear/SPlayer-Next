@@ -1,39 +1,43 @@
 /**
- * 歌词渲染引擎 — 歌词行 DOM 构建
+ * Lyric rendering engine — Lyric line DOM construction
  */
 
 import type { LyricLine } from "@shared/types/lyrics";
-import { buildWordSpans, type WordMeasurement, type WordAnimTarget } from "./word-builder";
+import { getLineText } from "@shared/utils/lyrics";
+import { hasLyricWordTiming } from "@shared/utils/lyricSync";
+import {
+  buildWordSpans,
+  type WordAnimTarget,
+  type WordBuildOptions,
+  type WordMeasurement,
+} from "./word-builder";
 
-/** 行 DOM 构建选项 */
-export interface LineBuildOptions {
-  /** 是否启用强调效果（影响 span 结构） */
-  enableEmphasizeEffect: boolean;
-  /** 是否显示翻译歌词 */
+/** Line DOM build options */
+export interface LineBuildOptions extends WordBuildOptions {
+  /** Whether to display translation lyrics */
   showTranslation: boolean;
-  /** 是否显示音译歌词 */
+  /** Whether to display romanized lyrics */
   showRomanization: boolean;
+  /** Whether background lines are always placed below the main line */
+  bgAlwaysBelow: boolean;
 }
 
-/** 行 DOM 构建结果 */
+/** Line DOM build output result */
 export interface LineBuildResult {
-  /** 每行对应的 DOM 元素 */
+  /** Line DOM elements */
   lineElements: HTMLDivElement[];
-  /** 每行的单词测量数据（用于 CSS mask 计算） */
   wordMeasurements: WordMeasurement[][];
-  /** 每行的动画目标描述（懒创建动画的依据） */
   lineAnimTargets: WordAnimTarget[][];
-  /** 标记背景人声行是否应置于主行上方 */
+  /** Whether the background line is placed above the main line */
   isBgAbove: boolean[];
-  /** 装载所有行元素的文档片段 */
   fragment: DocumentFragment;
 }
 
 /**
- * 构建全部歌词行的 DOM 元素与关联元数据
- * @param lines - 歌词行数组
- * @param options - 构建选项
- * @returns 行元素、测量数据、动画目标与置顶背景行标记
+ * Construct DOM elements and associated metadata for all lyric lines
+ * @param lines - Lyric lines array
+ * @param options - Build options
+ * @returns Built line elements, measurements, animation targets, and placement flags
  */
 export const buildLineElements = (
   lines: LyricLine[],
@@ -44,51 +48,78 @@ export const buildLineElements = (
   const wordMeasurements: WordMeasurement[][] = new Array(lineCount);
   const lineAnimTargets: WordAnimTarget[][] = new Array(lineCount);
   const isBgAbove: boolean[] = new Array(lineCount).fill(false);
+  const singerLanes = new Map<string, number>();
 
-  // 是否视为逐字
-  const hasMultiWordLine = lines.some((line) => line.words.length > 1);
-
-  // 背景人声行：首词早于主行则置于主行上方
+  // Background vocal lines: placed above if starting earlier than main, unless bgAlwaysBelow is set
   for (let i = 1; i < lineCount; i++) {
     const bg = lines[i];
-    const main = lines[i - 1];
-    if (!bg.isBG || main.isBG) continue;
+    if (!bg?.isBG) continue;
+    if (options.bgAlwaysBelow) {
+      isBgAbove[i] = false;
+      continue;
+    }
+    let mainIdx = i - 1;
+    while (mainIdx >= 0 && lines[mainIdx].isBG) mainIdx--;
+    const main = lines[mainIdx];
+    if (!main) continue;
     const bgStart = bg.words[0]?.startTime ?? bg.startTime;
     const mainStart = main.words[0]?.startTime ?? main.startTime;
     isBgAbove[i] = bgStart < mainStart;
   }
 
   const fragment = document.createDocumentFragment();
+
   for (let i = 0; i < lineCount; i++) {
     const line = lines[i];
+    if (!line) continue;
+
     const lineEl = document.createElement("div");
-    lineEl.className = "lp-line" + (line.isDuet ? " duet" : "") + (line.isBG ? " bg" : "");
-    const mainDiv = document.createElement("div");
-    mainDiv.className = "lp-main";
+    const alignment = line.alignment ?? (line.isDuet ? "end" : "start");
+    lineEl.className = [
+      "lp-line",
+      line.isDuet ? "duet" : "",
+      line.isBG ? "bg" : "",
+      `align-${alignment}`,
+      line.singerRole ? `role-${line.singerRole}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
-    // 为主歌词行设置 lang 属性，便于浏览器选择正确字体与排版
-    if (line.language) mainDiv.lang = line.language;
-
-    // 行歌词是否静态（≤1 个单词，无逐字动画）
-    const isStatic = line.words.length === 0 || (line.words.length === 1 && !hasMultiWordLine);
-
-    if (isStatic) {
-      mainDiv.appendChild(document.createTextNode(line.words.map((w) => w.word).join("")));
-      // 给静态行也加统一 mask，让 --ba 对其生效，与逐字行透明度一致
-      mainDiv.style.setProperty(
-        "mask-image",
-        "linear-gradient(rgba(0,0,0,var(--ba)),rgba(0,0,0,var(--ba)))",
-      );
-      wordMeasurements[i] = [];
-      lineAnimTargets[i] = [];
-    } else {
-      // 构建单词 span + 动画目标描述
-      const result = buildWordSpans(line.words, mainDiv, options.enableEmphasizeEffect);
-      wordMeasurements[i] = result.measurements;
-      lineAnimTargets[i] = result.animTargets;
+    if (line.singerId) {
+      let lane = singerLanes.get(line.singerId);
+      if (lane === undefined) {
+        lane = singerLanes.size;
+        singerLanes.set(line.singerId, lane);
+      }
+      lineEl.style.setProperty("--lp-singer-color", `rgb(var(--s-cover-singer-${lane % 6}))`);
+      lineEl.dataset.singer = line.singerName || line.singerId;
     }
 
-    // 内容包裹层
+    const mainDiv = document.createElement("div");
+    mainDiv.className = "lp-main";
+    if (line.language) mainDiv.lang = line.language;
+
+    const wordTimed = hasLyricWordTiming(line);
+    const showRuby = options.showRuby && line.words.some((word) => word.ruby?.length);
+    if (!wordTimed && !showRuby) {
+      mainDiv.appendChild(document.createTextNode(getLineText(line)));
+    } else {
+      const result = buildWordSpans(line.words, mainDiv, {
+        enableEmphasizeEffect: wordTimed && options.enableEmphasizeEffect,
+        emphasizeMinDuration: options.emphasizeMinDuration ?? 1000,
+        showRuby,
+      });
+      if (wordTimed) {
+        wordMeasurements[i] = result.measurements;
+        lineAnimTargets[i] = result.animTargets;
+      }
+    }
+    if (!wordTimed) {
+      mainDiv.style.opacity = "var(--ba)";
+      wordMeasurements[i] = [];
+      lineAnimTargets[i] = [];
+    }
+
     const contentDiv = document.createElement("div");
     contentDiv.className = "lp-content";
     contentDiv.appendChild(mainDiv);

@@ -1,24 +1,23 @@
 {
   "name": "splayer-next",
   "productName": "SPlayer-Next",
-  "desktopName": "top.imsyy.splayer_next",
-  "version": "1.1.0",
-  "description": "Cross-platform desktop music player with rich lyric support and wide audio format compatibility",
+  "desktopName": "io.github.thisisteddybear.splayer_next",
+  "version": "2.0.0",
+  "description": "Cross-platform desktop music player with Auto DJ, synchronized video, rich lyrics and native audio playback",
   "type": "module",
   "packageManager": "pnpm@11.5.2",
   "main": "./out/main/index.js",
   "author": {
-    "name": "imsyy",
-    "email": "imsyy1024@gmail.com",
-    "url": "https://imsyy.top"
+    "name": "TEDDY",
+    "url": "https://github.com/ThisIsTeddyBear"
   },
-  "homepage": "https://splayer-next.imsyy.top",
+  "homepage": "https://github.com/ThisIsTeddyBear/SPlayer-Next/tree/main/docs",
   "repository": {
     "type": "git",
-    "url": "https://github.com/SPlayer-Dev/SPlayer-Next"
+    "url": "https://github.com/ThisIsTeddyBear/SPlayer-Next"
   },
   "bugs": {
-    "url": "https://github.com/SPlayer-Dev/SPlayer-Next/issues"
+    "url": "https://github.com/ThisIsTeddyBear/SPlayer-Next/issues"
   },
   "license": "AGPL-3.0",
   "license-file": "LICENSE",
@@ -35,7 +34,9 @@
     "typecheck:web": "vue-tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "pnpm typecheck:node && pnpm typecheck:web",
     "test": "pnpm test:node && pnpm test:web",
-    "test:node": "tsx --test \"electron/**/*.test.ts\" \"src/**/*.test.ts\"",
+    "test:syntax": "node --experimental-vm-modules scripts/check-source-syntax.mjs",
+    "test:preload": "electron scripts/smoke-preload.mjs",
+    "test:node": "tsx --test",
     "test:web": "vitest run --config vitest.config.ts",
     "test:web:watch": "vitest --config vitest.config.ts",
     "test:native": "cargo test --workspace",
@@ -44,7 +45,7 @@
     "start": "electron-vite preview",
     "dev": "pnpm build:native --dev && tsx scripts/dev.ts",
     "build": "rimraf dist && pnpm build:native && pnpm typecheck && electron-vite build",
-    "postinstall": "electron-rebuild -f -w better-sqlite3",
+    "postinstall": "node node_modules/electron/install.js && electron-rebuild -f -w better-sqlite3",
     "build:unpack": "pnpm build && electron-builder --dir --config electron-builder.config.ts",
     "build:win": "pnpm build && tsx scripts/gen-license.ts && electron-builder --config electron-builder.config.ts --win",
     "build:mac": "pnpm build && electron-builder --config electron-builder.config.ts --mac",
@@ -70,7 +71,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@applemusic-like-lyrics/core": "^0.5.2",
+    "@applemusic-like-lyrics/core": "^0.6.0",
     "@electron-toolkit/eslint-config-ts": "^3.1.0",
     "@electron-toolkit/tsconfig": "^2.0.0",
     "@electron/rebuild": "^4.2.0",
