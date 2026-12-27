@@ -1,6 +1,7 @@
 import { defineConfig, type DefaultTheme } from "vitepress";
 import { PROJECT_REPOSITORY_URL } from "../../shared/constants/project";
 
+const base = `${(process.env.DOCS_BASE_PATH ?? "").replace(/\/$/, "")}/`;
 const socialLinks: DefaultTheme.SocialLink[] = [{ icon: "github", link: PROJECT_REPOSITORY_URL }];
 
 const themeConfig: DefaultTheme.Config = {
@@ -8,6 +9,7 @@ const themeConfig: DefaultTheme.Config = {
     { text: "Home", link: "/en/" },
     { text: "Download", link: "/en/download" },
     { text: "User Guide", link: "/en/guide" },
+    { text: "What's New", link: `${PROJECT_REPOSITORY_URL}/blob/main/CHANGELOG.md#200` },
     {
       text: "Development",
       items: [
@@ -33,7 +35,10 @@ const themeConfig: DefaultTheme.Config = {
       text: "Guides",
       items: [
         { text: "Download", link: "/en/download" },
+        { text: "Upgrade to 2.0", link: "/en/upgrade" },
         { text: "User Guide", link: "/en/guide" },
+        { text: "Auto DJ", link: "/en/auto-dj" },
+        { text: "Companion Video", link: "/en/companion-video" },
         { text: "Streaming Services", link: "/en/streaming" },
         { text: "Using Plugins", link: "/en/plugins-usage" },
         { text: "User Agreement", link: "/en/agreement" },
@@ -79,12 +84,11 @@ const themeConfig: DefaultTheme.Config = {
   ],
   outline: { level: [2, 3], label: "On this page" },
   footer: {
-    message:
-      'Released under AGPL-3.0 | <a href="/en/agreement">User Agreement</a> | <a href="/en/privacy">Privacy Policy</a>',
-    copyright: "Copyright © 2025-present imsyy",
+    message: `Released under AGPL-3.0 | <a href="${base}en/agreement">User Agreement</a> | <a href="${base}en/privacy">Privacy Policy</a>`,
+    copyright: "Copyright © 2025 imsyy · © 2026 TEDDY and SPlayer-Next contributors",
   },
   editLink: {
-    pattern: `${PROJECT_REPOSITORY_URL}/blob/dev/docs/:path?plain=1`,
+    pattern: `${PROJECT_REPOSITORY_URL}/blob/main/docs/:path?plain=1`,
     text: "View or edit this page",
   },
   lastUpdated: {
@@ -95,15 +99,17 @@ const themeConfig: DefaultTheme.Config = {
 
 export default defineConfig({
   title: "SPlayer-Next",
+  base,
   srcExclude: ["superpowers/**"],
   head: [
-    ["link", { rel: "icon", href: "/favicon.png" }],
-    ["meta", { name: "author", content: "imsyy" }],
+    ["link", { rel: "icon", href: `${base}favicon.png` }],
+    ["meta", { name: "author", content: "TEDDY and SPlayer-Next contributors" }],
     [
       "meta",
       {
         name: "keywords",
-        content: "SPlayer,SPlayer-Next,music player,desktop lyrics,streaming,Electron,Vue3,Rust",
+        content:
+          "SPlayer,SPlayer-Next,music player,Auto DJ,companion video,desktop lyrics,streaming,Electron,Vue3,Rust",
       },
     ],
   ],

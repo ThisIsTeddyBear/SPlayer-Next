@@ -1,5 +1,5 @@
 import { fetchWithProxy } from "@main/utils/proxy";
-import { PROJECT_REPOSITORY_URL } from "@shared/constants/project";
+import { PROJECT_REPOSITORY_URL, PROJECT_VERSION } from "@shared/constants/project";
 import type {
   MetadataCandidate,
   MetadataCandidateDetail,
@@ -7,7 +7,7 @@ import type {
   MetadataSearchQuery,
 } from "@shared/types/tagEditor";
 
-const USER_AGENT = `SPlayer-Next/1.2 (${PROJECT_REPOSITORY_URL})`;
+const USER_AGENT = `SPlayer-Next/${PROJECT_VERSION} (${PROJECT_REPOSITORY_URL})`;
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";

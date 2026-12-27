@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0-beta.1 or v1.1.0-alpha.1)"
+        description: "Release tag (e.g. v2.0.0 or v2.1.0-beta.1)"
         required: true
         type: string
 
@@ -42,9 +42,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prettier --check .
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm docs:build
       - run: pnpm exec electron-vite build
       - run: xvfb-run --auto-servernum pnpm test:preload --no-sandbox
 
@@ -252,8 +254,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # Re-run handling: delete existing release if present to avoid dirty state (tag retained)
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$UPDATE_CHANNEL" = "latest" ]; then
+            awk -v version="$APP_VERSION" '
+              $0 == "## " version { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+            if ! grep -q '[^[:space:]]' release-notes.md; then
+              echo "Missing changelog entry for $APP_VERSION"
+              exit 1
+            fi
+          fi
+          # Re-run handling: replace unpublished drafts while protecting published releases
+          if DRAFT="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$DRAFT" != "true" ]; then
+              echo "Release $RELEASE_TAG is already published"
+              exit 1
+            fi
             gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
           if [ "$UPDATE_CHANNEL" != "latest" ]; then
@@ -267,8 +284,8 @@ jobs:
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "$RELEASE_TAG" \
-              --generate-notes \
+              --title "SPlayer-Next $APP_VERSION" \
+              --notes-file release-notes.md \
               --verify-tag \
               --draft \
               release-assets/*

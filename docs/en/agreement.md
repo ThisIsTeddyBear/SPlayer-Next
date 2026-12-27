@@ -1,10 +1,12 @@
-<!-- agreement-version: 3 -->
+<!-- agreement-version: 4 -->
 
 # SPlayer Next User Agreement and Disclaimer
 
-**Version: v1.2**
-**Effective: May 29, 2026**
-**Last updated: August 12, 2026**
+**Version: v2.0**
+
+**Effective with the 2.0.0 release**
+
+**Last updated: December 27, 2026**
 
 SPlayer Next is a free and open-source cross-platform desktop music player. Read this agreement, especially limitations of liability, governing law, and dispute provisions, before downloading or using it. If you do not agree, stop using and delete the software. Minors should review it with a guardian.
 
@@ -65,7 +67,7 @@ HTTP, WebSocket, and MCP interfaces are neutral local control mechanisms. You ar
 
 ## 6. Accounts and credentials
 
-Credentials are used only for requested features and remain on your device. Streaming passwords and Last.fm session keys prefer operating-system `safeStorage`; when unavailable, the app stores them as Base64 and logs a warning. AI model API keys are not saved without secure storage. Base64 is not encryption. The developers do not upload these credentials to a server they control.
+Credentials are used only for requested features and remain on your device. Persisting streaming passwords, Last.fm session keys and AI model API keys requires operating-system `safeStorage`. Saving secrets fails if secure storage is unavailable, including Linux's insecure `basic_text` backend. The developers do not upload these credentials to a server they control.
 
 You are responsible for protecting accounts, devices, and credentials.
 
@@ -120,3 +122,8 @@ This agreement is governed by the laws of mainland China, excluding conflict-of-
 ## 18. General terms
 
 If a provision is invalid or unenforceable, the remaining provisions continue to apply. This agreement, the Privacy Policy, AGPL-3.0, and third-party licenses form the relevant terms. Failure to enforce a right is not a waiver. No agency, partnership, employment, joint venture, or endorsement relationship is created.
+
+## 19. Contact
+
+- [GitHub repository](https://github.com/ThisIsTeddyBear/SPlayer-Next)
+- [Issue tracker](https://github.com/ThisIsTeddyBear/SPlayer-Next/issues)

@@ -3,7 +3,7 @@ layout: home
 hero:
   name: SPlayer-Next
   text: Cross-platform desktop music player
-  tagline: Rich lyrics, streaming support, and wide audio-format compatibility.
+  tagline: Auto DJ, synchronized companion video, rich lyrics, streaming support, and native audio playback.
   actions:
     - theme: brand
       text: Read the documentation

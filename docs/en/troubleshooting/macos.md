@@ -28,5 +28,5 @@ If media keys do not work, close applications that may capture them and review *
 ## Update failures
 
 1. Download the latest build from [GitHub Releases](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases).
-2. Remove the old application and reinstall.
+2. Quit the app, make a [user data backup](/en/upgrade), and replace the application in Applications.
 3. Check your network connection.

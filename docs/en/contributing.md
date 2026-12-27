@@ -5,15 +5,16 @@ Thank you for contributing to SPlayer-Next. This page covers the local environme
 ## Requirements
 
 - **Node.js** >= 22.19.0
-- **pnpm** >= 10
+- **pnpm** 11.5.2 (pinned in `package.json`)
 - **Rust toolchain** for [native modules](/en/native)
+- Platform C/C++ build tools. On Linux install ALSA, D-Bus, PipeWire and PulseAudio development dependencies, `pkg-config` and `clang`.
 
 ## Getting started
 
 ```bash
 git clone https://github.com/ThisIsTeddyBear/SPlayer-Next.git
 cd SPlayer-Next
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 
 # Pass arguments to the application
@@ -49,7 +50,12 @@ pnpm lint
 pnpm format
 pnpm build:native
 pnpm build:native --dev
+pnpm test
+pnpm docs:dev
+pnpm docs:build
 ```
+
+Native tests on Windows use `pnpm test:native`. On macOS and Linux run `cargo test --workspace --exclude taskbar-lyric --exclude taskbar-thumbnail`.
 
 ## Project structure
 
@@ -95,5 +101,5 @@ $PROJECT_DIR$/src/i18n/locales/{locale}.json
 ## Pull requests
 
 1. Create a feature branch from `dev`.
-2. Run formatting, type checking, and linting.
+2. Run formatting, type checking, linting, and regression tests.
 3. Open the PR against `dev` and clearly describe the motivation and changes.

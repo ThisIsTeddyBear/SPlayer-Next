@@ -2,6 +2,7 @@ import type { Album, Artist, Playlist, Track } from "@shared/types/player";
 import type { StreamingPingResult } from "@shared/types/streaming";
 import type { StreamingRuntimeConfig } from "@shared/types/streaming";
 import type { StreamingAdapter } from "./types";
+import { PROJECT_VERSION } from "@shared/constants/project";
 
 export interface StreamingAuthSession {
   accessToken: string;
@@ -9,7 +10,7 @@ export interface StreamingAuthSession {
 }
 
 const CLIENT_NAME = "SPlayer-Next";
-const CLIENT_VERSION = "1.0.0";
+const CLIENT_VERSION = PROJECT_VERSION;
 const DEVICE_NAME = "SPlayer Desktop";
 const REQUEST_TIMEOUT_MS = 15_000;
 

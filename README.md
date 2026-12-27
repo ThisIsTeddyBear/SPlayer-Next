@@ -2,104 +2,123 @@
 
 <img alt="SPlayer-Next logo" width="120" height="120" src="public/icons/favicon.png" />
 
-<h2>SPlayer-Next</h2>
+# SPlayer-Next
 
-<p>🎵 Cross-platform desktop music player with rich lyric support and wide audio format compatibility.</p>
+A cross-platform desktop music player with native audio playback, intelligent mixing, synchronized video, and expressive lyrics.
 
-<p>Successor to <a href="https://github.com/SPlayer-Dev/SPlayer">SPlayer</a>.</p>
+Maintained by [TEDDY](https://github.com/ThisIsTeddyBear), building on the work of [SPlayer](https://github.com/SPlayer-Dev/SPlayer) and [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) contributors.
 
 [![Stars](https://img.shields.io/github/stars/ThisIsTeddyBear/SPlayer-Next?style=flat)](https://github.com/ThisIsTeddyBear/SPlayer-Next/stargazers)
-[![Release](https://img.shields.io/github/v/release/ThisIsTeddyBear/SPlayer-Next)](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases)
+[![Release](https://img.shields.io/github/v/release/ThisIsTeddyBear/SPlayer-Next)](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases/latest)
 [![License](https://img.shields.io/github/license/ThisIsTeddyBear/SPlayer-Next)](LICENSE)
-[![Issues](https://img.shields.io/github/issues/ThisIsTeddyBear/SPlayer-Next)](https://github.com/ThisIsTeddyBear/SPlayer-Next/issues)
+[![CI](https://github.com/ThisIsTeddyBear/SPlayer-Next/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ThisIsTeddyBear/SPlayer-Next/actions/workflows/ci.yml)
+
+[Download](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases/latest) · [User guide](docs/en/guide.md) · [What's new in 2.0](CHANGELOG.md#200) · [Report an issue](https://github.com/ThisIsTeddyBear/SPlayer-Next/issues)
 
 </div>
 
----
+## What's new in 2.0
+
+- **Auto DJ** analyzes tempo, musical key, energy, and song structure to select and mix upcoming tracks. Choose a mixing style, track length, or transition length, lock the next track, and save a DJ set for later.
+- **Companion video** synchronizes a matching local video to your audio, with automatic framing, ambient lighting, timed lyric overlays, and a video-aware queue.
+- **A redesigned home and player** bring featured mixes, album spotlights, listening history, recent discoveries, and an artwork-driven theme across the application.
+- **Better music discovery and organization** include recognition history, Apple metadata search across US and Indian storefronts, Spotify artist images, and improved WAV and FLAC tag editing.
+- **Playback and lyric improvements** include source-based audio quality badges, improved Indic lyric rendering, safer track switching, improved caching, and native performance and reliability fixes.
+
+Read the [complete changelog](CHANGELOG.md) and [upgrade instructions](docs/en/upgrade.md).
 
 ## Features
 
-- 🎵 **Broad format support** — MP3, FLAC, WAV, AAC, OGG, APE, and more, decoded via FFmpeg
-- 🎧 **Exclusive Audio (Windows)** — WASAPI exclusive playback preserves the source sample rate and bit depth for compatible lossless, hi-res, and WAV audio
-- 📝 **Rich lyrics** — LRC / QRC / YRC / TTML, word-by-word highlighting and translations, with desktop, dynamic-island, and taskbar lyric windows
-- 🌐 **Streaming servers** — Subsonic / Navidrome / Jellyfin / Emby (multi-server, auto-connect)
-- 🖥️ **Cross-platform** — Windows / macOS / Linux
-- 🎚️ **Audio spectrum** — real-time FFT visualization
-- 🏷️ **Metadata editing** — edit local track tags and cover art
-- ⬇️ **Downloads** — built-in download manager
-- 🎧 **System media integration** — Windows SMTC / Linux MPRIS / macOS Now Playing + Discord RPC
-- ⚡ **High-performance audio engine** — FFmpeg + Rust
-- 🎨 **Adaptive theming** — cover-based colors, Light / Dark / Auto
-- 📈 **Last.fm scrobbling**
+| Area          | Capabilities                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Audio         | MP3, FLAC, WAV, AAC, OGG, APE and more via Rust and FFmpeg, EQ, loudness normalization, speed/pitch, gapless playback and fades                            |
+| Audio output  | Windows WASAPI exclusive output, bit-perfect status, output device selection, detailed source and output quality information                               |
+| Lyrics        | TTML, JSON, LyS, YRC, QRC, KRC, LRC, SRT and ASS, word-level timing, translations, romanization, desktop lyrics, Dynamic Island and Windows taskbar lyrics |
+| Auto DJ       | Tempo/key analysis, beat matching, harmonic mixing, smart cue points, transition planning and saved sessions                                               |
+| Visuals       | Cover-driven themes, animated player backgrounds, FFT spectrum and synchronized local companion video                                                      |
+| Library       | Local folders, playlists, favorites, metadata and cover editing, listening statistics and downloads                                                        |
+| Streaming     | Subsonic-compatible servers (including Navidrome), Jellyfin and Emby, with multiple server support                                                         |
+| Discovery     | Shazam-powered music recognition on supported Windows and Linux systems, history and metadata lookup                                                       |
+| Integration   | Windows SMTC, macOS Now Playing, Linux MPRIS, Discord Rich Presence, global shortcuts and Windows taskbar controls                                         |
+| Extensibility | Music source and control plugins, authenticated HTTP/WebSocket APIs and local MCP integration                                                              |
+
+## Download and install
+
+Get the latest published build from [GitHub Releases](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases/latest). Choose the package that matches your operating system and CPU architecture.
+
+| Operating system | Architectures                  | Packages                                                  |
+| ---------------- | ------------------------------ | --------------------------------------------------------- |
+| Windows 10/11    | x64, arm64                     | NSIS installer (`-setup.exe`), portable (`-portable.exe`) |
+| macOS            | Intel x64, Apple Silicon arm64 | `.dmg`, `.zip`                                            |
+| Linux            | x64, arm64                     | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `.pacman`         |
+
+The Windows installer supports in-app updates. Portable and macOS users can follow the download prompt for manual updates. Package availability depends on the published release. See the [download guide](docs/en/download.md) for channels and platform-specific troubleshooting.
+
+If upgrading from 1.0.0, close the application and back up your data before installation. See the [2.0 upgrade guide](docs/en/upgrade.md).
+
+## Documentation
+
+- [Getting started and playback](docs/en/guide.md)
+- [Auto DJ](docs/en/auto-dj.md) and [Companion video](docs/en/companion-video.md)
+- [Streaming setup](docs/en/streaming.md) and [plugin usage](docs/en/plugins-usage.md)
+- [HTTP API](docs/en/api.md), [WebSocket API](docs/en/socket.md), [MCP](docs/en/mcp.md) and [plugin development](docs/en/plugins/index.md)
+- [Contributing](docs/en/contributing.md) and [native modules](docs/en/native.md)
+- [Privacy policy](docs/en/privacy.md) and [user agreement](docs/en/agreement.md)
 
 ## Development
 
 ### Requirements
 
-- **Node.js** >= 22
-- **pnpm** >= 10
-- **Rust toolchain** (required to build the native modules; see below)
-
-### Native Modules
-
-Core performance features are powered by Rust-based native modules:
-
-| Module          | Description                                                                        |
-| --------------- | ---------------------------------------------------------------------------------- |
-| `audio-engine`  | High-performance audio decoding (FFmpeg), playback, FFT spectrum, cover extraction |
-| `media-ctrl`    | System media controls + Discord Rich Presence                                      |
-| `taskbar-lyric` | Native Windows taskbar lyric rendering                                             |
-
-`pnpm dev` and `pnpm build` compile the native modules automatically. To skip them (e.g. when working only on the UI), set `SKIP_NATIVE_BUILD=true`.
-
-### Getting Started
+- Node.js 22.19.0 or newer
+- pnpm, pinned to `11.5.2` in `package.json`
+- Stable Rust toolchain and platform build tools for native modules
+- On Linux, the ALSA, D-Bus, PipeWire and PulseAudio development packages plus `pkg-config` and `clang`
 
 ```bash
-# 1. Install dependencies
-pnpm install
-
-# 2. Start the dev app (builds native modules in debug, then launches Electron)
+git clone https://github.com/ThisIsTeddyBear/SPlayer-Next.git
+cd SPlayer-Next
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-### Building
+`pnpm dev` builds native modules in debug mode before launching Electron. Renderer-only development can use `SKIP_NATIVE_BUILD=true pnpm dev` when compatible native binaries are already available.
+
+### Build and validate
 
 ```bash
-pnpm build         # Full build: clean → native → typecheck → electron-vite
-
-pnpm build:win     # Package for Windows
-pnpm build:mac     # Package for macOS
-pnpm build:linux   # Package for Linux (AppImage / deb / rpm / tar.gz / pacman)
+pnpm typecheck             # Main, preload, renderer and lyric windows
+pnpm lint
+pnpm test                  # TypeScript and Vue regression tests
+pnpm test:native           # Rust workspace tests on Windows
+pnpm build:native          # Native addons only
+pnpm build                 # Native addons, typecheck and application bundles
+pnpm build:win             # Windows packages
+pnpm build:mac             # macOS packages
+pnpm build:linux           # Linux packages
+pnpm docs:dev              # Local documentation site
+pnpm docs:build            # Production documentation build
 ```
 
-> By default a build targets the current architecture only. Cross-compilation is not supported.
+On macOS and Linux, run `cargo test --workspace --exclude taskbar-lyric --exclude taskbar-thumbnail` for platform-compatible native tests. Package builds run on native operating systems and architectures. See [contributing](docs/en/contributing.md) for additional commands.
 
-### Other Scripts
+## Architecture
 
-```bash
-pnpm typecheck        # tsc + vue-tsc (node + web targets)
-pnpm lint             # ESLint
-pnpm format           # Prettier
-pnpm build:native     # Build the Rust native modules only (add `--dev` for debug)
-```
+SPlayer-Next uses Electron for desktop integration, Vue 3 and TypeScript for the interface, SQLite for the library, and Rust/NAPI-RS for native audio and system features.
 
-## Acknowledgements
+| Directory           | Responsibility                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `electron/main/`    | Playback, IPC, library, streaming, downloads and native services                           |
+| `electron/preload/` | Sandboxed, typed renderer bridge                                                           |
+| `src/`              | Player, library, settings, themes and lyrics UI                                            |
+| `native/`           | Audio engine, audio capture, media controls, taskbar lyrics, taskbar thumbnails and OpenCC |
+| `windows/`          | Desktop lyric, Dynamic Island and taskbar lyric windows                                    |
+| `shared/`           | Shared types, defaults and utilities                                                       |
+| `docs/`             | VitePress user and developer documentation                                                 |
 
-Special thanks to the open-source projects that make SPlayer-Next possible:
+## Acknowledgements and license
 
-- [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics) — Apple Music-style lyrics display component library
-- [NeteaseCloudMusicApiEnhanced](https://github.com/neteasecloudmusicapienhanced/api-enhanced) — NetEase Cloud Music API (backup + enhanced)
+Thanks to the original [SPlayer](https://github.com/SPlayer-Dev/SPlayer), [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next), [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics), [NeteaseCloudMusicApiEnhanced](https://github.com/neteasecloudmusicapienhanced/api-enhanced), and the open-source contributors whose work makes this project possible.
 
-## License
+SPlayer-Next is released under the [GNU Affero General Public License v3.0](LICENSE). Original copyright and license notices remain with their respective contributors.
 
-This project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://www.gnu.org/licenses/agpl-3.0.html).
-
-- **Modification & distribution:** any modification or distribution must also be released under **AGPL-3.0**, with the complete source code provided.
-- **Derivative works:** must adopt **AGPL-3.0** as well, and must retain this project's license and copyright notice in an appropriate place.
-- **Attribution:** the original author and copyright information must be preserved. You may add your own notice for a derivative work, but you must not remove or alter the original.
-- **Commercial use:** if used for sale or any other for-profit purpose, the source code and a link to the original project must be provided. Because this project relies on third-party services, commercial use may carry legal risk.
-- **No warranty:** the software is provided "as is", without warranty of any kind, as described in the AGPL-3.0.
-
-## Disclaimer
-
-This project is intended for personal learning and research only, and must not be used for commercial or unlawful purposes. Some features rely on third-party APIs; users are solely responsible for ensuring their use complies with the relevant laws, regulations, and service agreements. The authors accept no liability for any direct or indirect consequences arising from the use of this project.
+The application provides playback and organization tools for media you are authorized to access. Optional third-party services and plugins have their own terms, availability, and privacy practices.

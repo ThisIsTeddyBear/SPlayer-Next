@@ -1,18 +1,17 @@
 {
   "name": "splayer-next",
   "productName": "SPlayer-Next",
-  "desktopName": "top.imsyy.splayer_next",
-  "version": "1.2.0-alpha.1",
-  "description": "Cross-platform desktop music player with rich lyric support and wide audio format compatibility",
+  "desktopName": "io.github.thisisteddybear.splayer_next",
+  "version": "2.0.0",
+  "description": "Cross-platform desktop music player with Auto DJ, synchronized video, rich lyrics and native audio playback",
   "type": "module",
   "packageManager": "pnpm@11.5.2",
   "main": "./out/main/index.js",
   "author": {
-    "name": "imsyy",
-    "email": "imsyy1024@gmail.com",
-    "url": "https://imsyy.top"
+    "name": "TEDDY",
+    "url": "https://github.com/ThisIsTeddyBear"
   },
-  "homepage": "https://github.com/ThisIsTeddyBear/SPlayer-Next/tree/dev/docs",
+  "homepage": "https://github.com/ThisIsTeddyBear/SPlayer-Next/tree/main/docs",
   "repository": {
     "type": "git",
     "url": "https://github.com/ThisIsTeddyBear/SPlayer-Next"

@@ -12,11 +12,11 @@ The list below fetches the latest release for the selected channel from GitHub a
 
 | Channel    | Intended audience       | Releases received           | Example         |
 | ---------- | ----------------------- | --------------------------- | --------------- |
-| **Stable** | Everyday use            | Stable                      | `1.2.0`         |
-| **Beta**   | Early feature access    | Beta, then Stable           | `1.3.0-beta.1`  |
-| **Alpha**  | Development and testing | Alpha, then Beta and Stable | `1.4.0-alpha.1` |
+| **Stable** | Everyday use            | Stable                      | `2.0.0`         |
+| **Beta**   | Early feature access    | Beta, then Stable           | `2.1.0-beta.1`  |
+| **Alpha**  | Development and testing | Alpha, then Beta and Stable | `2.1.0-alpha.1` |
 
-Change the channel under **Settings → General → Release channel**. Alpha builds may be highly unstable. Moving to a more stable channel may require installing a build with a lower version number.
+Change the channel under **Settings → General → Update Channel**. The application also supports a rolling Nightly channel. Download these builds from the [Nightly release](https://github.com/ThisIsTeddyBear/SPlayer-Next/releases/tag/nightly). Alpha and nightly builds may be highly unstable. Moving to a more stable channel may require installing a build with a lower version number.
 
 ## Other sources
 
@@ -25,6 +25,8 @@ Change the channel under **Settings → General → Release channel**. Alpha bui
 
 ## Installation notes
 
+- If you are moving from 1.0.0, follow the [2.0 upgrade guide](/en/upgrade) before replacing your installation.
+- Packages target Windows, macOS and Linux on x64 and arm64. Choose the architecture of your system.
 - **Windows:** Choose the installer for automatic updates or the single-file portable build.
 - **macOS:** If macOS reports that the app is damaged or cannot verify it, see [macOS reports a damaged app](/en/troubleshooting/macos-damaged).
 - **Linux:** Choose AppImage if you are unsure which package format your distribution uses. See [Ubuntu sandbox startup failure](/en/troubleshooting/ubuntu-sandbox) for launch errors.

@@ -49,7 +49,7 @@ GET /api/info
 ```
 
 ```json
-{ "name": "SPlayer-Next", "version": "1.0.0", "wsClients": 0 }
+{ "name": "SPlayer-Next", "version": "2.0.0", "wsClients": 0 }
 ```
 
 ### Playback status
