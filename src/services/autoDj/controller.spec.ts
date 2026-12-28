@@ -6,12 +6,7 @@ import { useAutoDjStore } from "@/stores/autoDj";
 import { useStatusStore } from "@/stores/status";
 import { buildAnalysisFingerprint, fetchSummariesForTracks } from "./analysis";
 import { queueEntries } from "@/stores/queue";
-import {
-  disposeAutoDjController,
-  initAutoDjController,
-  lockNextTrack,
-  mixNow,
-} from "./controller";
+import { disposeAutoDjController, initAutoDjController, lockNextTrack, mixNow } from "./controller";
 
 vi.mock("@/services/audioSource", () => ({
   resolveTrackSource: async (track: Track) => ({ source: track.id }),
@@ -59,7 +54,12 @@ beforeEach(async () => {
       analyze: ok,
       getStatus: async () => ({
         success: true,
-        data: { activeDeck: "a", phase: "playing", activeTrackId: "a", positionMs: nativePositionMs },
+        data: {
+          activeDeck: "a",
+          phase: "playing",
+          activeTrackId: "a",
+          positionMs: nativePositionMs,
+        },
       }),
       prepareNext: async ({ trackId }: { trackId: string }) => ({
         success: trackId !== failed,
@@ -142,7 +142,12 @@ describe("Auto DJ controller", () => {
     window.api.autoDj.getSummaries = async () => {
       calls++;
       const summary = {
-        fingerprint, bpm: 120, bpmConfidence: 1, energy: 0.5, durationMs: 180000, camelot: null,
+        fingerprint,
+        bpm: 120,
+        bpmConfidence: 1,
+        energy: 0.5,
+        durationMs: 180000,
+        camelot: null,
       };
       return { success: true, data: { [fingerprint]: summary } };
     };

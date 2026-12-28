@@ -248,7 +248,11 @@ const analyzeCandidate = async (
     });
     if (token !== scheduleToken) return null;
     if (!resolved?.source) {
-      return { ...candidate, analysis: null, summary: getRememberedSummary(candidate.track) ?? null };
+      return {
+        ...candidate,
+        analysis: null,
+        summary: getRememberedSummary(candidate.track) ?? null,
+      };
     }
     sourceCache.set(candidate.track.id, resolved.source);
     const analysis = await analyzeTrackForAutoDj(candidate.track, resolved.source);
@@ -386,7 +390,8 @@ const performSchedule = async (): Promise<void> => {
   if (locked && !locked.summary && !shortlistResults.has(lockedId)) evaluated.push(locked);
   if (evaluated.length < MAX_SELECTION_ATTEMPTS) {
     for (const candidate of uncachedCandidates) {
-      if (!evaluated.some((item) => item.track.id === candidate.track.id)) evaluated.push(candidate);
+      if (!evaluated.some((item) => item.track.id === candidate.track.id))
+        evaluated.push(candidate);
       if (evaluated.length >= MAX_SELECTION_ATTEMPTS) break;
     }
   }
@@ -461,8 +466,7 @@ const performSchedule = async (): Promise<void> => {
       currentAnalysis?.durationMs ||
       0;
     const summary = getRememberedSummary(item.track);
-    const nextDurationMs =
-      item.track.duration || analysis?.durationMs || summary?.durationMs || 0;
+    const nextDurationMs = item.track.duration || analysis?.durationMs || summary?.durationMs || 0;
 
     const input = {
       currentAnalysis,
@@ -483,7 +487,8 @@ const performSchedule = async (): Promise<void> => {
     store.phase = "preparing";
     for (const kind of kinds) {
       if (token !== scheduleToken) return;
-      const plan = kind === basePlan.kind ? basePlan : planTransition({ ...input, forceKind: kind });
+      const plan =
+        kind === basePlan.kind ? basePlan : planTransition({ ...input, forceKind: kind });
       try {
         const prepared = await window.api.autoDj.prepareNext({
           source,
@@ -649,14 +654,7 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
         const source = event.source ?? upcoming?.source ?? status.currentSource ?? "";
         const analysis = upcoming?.analysis ?? null;
         const index = upcoming?.queueIndex ?? status.playIndex;
-        adoptTrack(
-          track,
-          index,
-          source,
-          analysis,
-          event.positionMs ?? 0,
-          event.detail ?? null,
-        );
+        adoptTrack(track, index, source, analysis, event.positionMs ?? 0, event.detail ?? null);
       }
       store.clearRuntime();
       scheduleDebounced();
@@ -696,7 +694,14 @@ const handleAutoDjEvent = (event: AutoDjEvent): void => {
       if (event.track && event.source) {
         if (event.track.id !== status.currentTrack?.id) {
           recordSessionTrack(event.track);
-          adoptTrack(event.track, status.playIndex, event.source, null, event.positionMs, event.detail);
+          adoptTrack(
+            event.track,
+            status.playIndex,
+            event.source,
+            null,
+            event.positionMs,
+            event.detail,
+          );
         } else {
           status.currentSource = event.source;
           status.position = event.positionMs ?? status.position;
@@ -903,10 +908,7 @@ export const initAutoDjController = async (): Promise<void> => {
   );
 
   const stopTrackWatch = watch(
-    [
-      () => media.track?.id,
-      () => status.currentSource,
-    ],
+    [() => media.track?.id, () => status.currentSource],
     () => {
       if (!store.enabled) return;
       if (status.currentSource && status.state !== "idle" && !store.engineActive) {

@@ -374,9 +374,7 @@ export interface AutoDjApi {
   prepareNext: (
     payload: AutoDjPrepareNextRequest,
   ) => Promise<import("./player").IpcResponse<AutoDjPrepareNextResult>>;
-  scheduleTransition: (
-    plan: AutoDjTransitionRequest,
-  ) => Promise<import("./player").IpcResponse>;
+  scheduleTransition: (plan: AutoDjTransitionRequest) => Promise<import("./player").IpcResponse>;
   cancelTransition: () => Promise<import("./player").IpcResponse>;
   seekActive: (positionMs: number) => Promise<import("./player").IpcResponse>;
   getStatus: () => Promise<import("./player").IpcResponse<AutoDjEngineStatus>>;

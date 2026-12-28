@@ -1,9 +1,4 @@
-import type {
-  CamelotKey,
-  CamelotLetter,
-  MusicalKey,
-  MusicalMode,
-} from "../types/autoDj";
+import type { CamelotKey, CamelotLetter, MusicalKey, MusicalMode } from "../types/autoDj";
 
 const TONIC_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 

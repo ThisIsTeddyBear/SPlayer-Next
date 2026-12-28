@@ -23,10 +23,7 @@ const makeTrack = (id: string, overrides: Partial<Track> = {}): Track => ({
   ...overrides,
 });
 
-const makeAnalysis = (
-  bpm: number,
-  overrides: Partial<TrackAnalysis> = {},
-): TrackAnalysis => ({
+const makeAnalysis = (bpm: number, overrides: Partial<TrackAnalysis> = {}): TrackAnalysis => ({
   schemaVersion: 1,
   analyzerVersion: "test",
   fingerprint: `fp-${bpm}`,
@@ -70,8 +67,12 @@ describe("auto DJ ranking", () => {
       queueIndex,
       analysis: makeAnalysis(120, { energy }),
     }));
-    expect(rankCandidates({ ...baseContext(), energyDirection: "rise" }, choices)[0].queueIndex).toBe(1);
-    expect(rankCandidates({ ...baseContext(), energyDirection: "fall" }, choices)[0].queueIndex).toBe(0);
+    expect(
+      rankCandidates({ ...baseContext(), energyDirection: "rise" }, choices)[0].queueIndex,
+    ).toBe(1);
+    expect(
+      rankCandidates({ ...baseContext(), energyDirection: "fall" }, choices)[0].queueIndex,
+    ).toBe(0);
   });
 
   it("uses the documented 35/25/20/10/10 weights for Smart Mix", () => {
@@ -147,10 +148,9 @@ describe("auto DJ ranking", () => {
     expect(byId.relative.breakdown.harmonic).toBeCloseTo(0.82);
     expect(byId.clash.breakdown.harmonic).toBeLessThan(0.2);
 
-    const disabled = rankCandidates(
-      { ...harmonicContext, harmonicMixing: false },
-      [{ track: makeTrack("same"), queueIndex: 0, analysis: makeAnalysis(120) }],
-    );
+    const disabled = rankCandidates({ ...harmonicContext, harmonicMixing: false }, [
+      { track: makeTrack("same"), queueIndex: 0, analysis: makeAnalysis(120) },
+    ]);
     expect(disabled[0].breakdown.harmonic).toBe(0.5);
   });
 
@@ -164,10 +164,9 @@ describe("auto DJ ranking", () => {
     expect(byId.match.breakdown.energy).toBeCloseTo(1, 5);
     expect(byId.high.breakdown.energy).toBeLessThan(byId.match.breakdown.energy);
 
-    const energyMode = rankCandidates(
-      { ...baseContext(), mode: "energy" as const },
-      [{ track: makeTrack("new"), queueIndex: 0, analysis: makeAnalysis(120, { energy: 0.88 }) }],
-    );
+    const energyMode = rankCandidates({ ...baseContext(), mode: "energy" as const }, [
+      { track: makeTrack("new"), queueIndex: 0, analysis: makeAnalysis(120, { energy: 0.88 }) },
+    ]);
     expect(energyMode[0].breakdown.energy).toBeGreaterThan(0.8);
   });
 
@@ -244,9 +243,7 @@ describe("auto DJ ranking", () => {
       { track: makeTrack("unheard"), queueIndex: 1, analysis: makeAnalysis(120) },
     ]);
     const byId = Object.fromEntries(ranked.map((item) => [item.track.id, item]));
-    expect(byId.unheard.breakdown.preference).toBeGreaterThan(
-      byId.familiar.breakdown.preference,
-    );
+    expect(byId.unheard.breakdown.preference).toBeGreaterThan(byId.familiar.breakdown.preference);
     expect(byId.unheard.reasons).toContain("discovery-new");
   });
 

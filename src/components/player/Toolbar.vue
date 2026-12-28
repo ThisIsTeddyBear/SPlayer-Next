@@ -73,10 +73,7 @@ const autoDjOpen = ref(false);
 const mixing = computed(() => autoDj.phase === "mixing");
 const canMix = computed(
   () =>
-    autoDj.engineActive &&
-    autoDj.phase === "armed" &&
-    !!autoDj.upcoming?.plan &&
-    status.isPlaying,
+    autoDj.engineActive && autoDj.phase === "armed" && !!autoDj.upcoming?.plan && status.isPlaying,
 );
 const mixProgress = computed(() => Math.round(autoDj.transitionProgress * 100));
 const mixTitle = computed(() => {

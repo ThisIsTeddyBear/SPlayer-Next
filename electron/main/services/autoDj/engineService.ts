@@ -55,9 +55,7 @@ interface DeckMeta {
   detail?: TrackDetail;
 }
 
-const toTrackDetail = (
-  metadata: import("@splayer/audio-engine").JsMusicMetadata,
-): TrackDetail => ({
+const toTrackDetail = (metadata: import("@splayer/audio-engine").JsMusicMetadata): TrackDetail => ({
   quality: {
     sampleRate: metadata.originalSampleRate,
     channels: metadata.channels,
@@ -170,7 +168,11 @@ const applyDeckMedia = (meta: DeckMeta | null, playing: boolean): void => {
   }
 };
 
-const broadcastStatus = (state: PlayerStatus["state"], positionMs?: number, durationMs?: number) => {
+const broadcastStatus = (
+  state: PlayerStatus["state"],
+  positionMs?: number,
+  durationMs?: number,
+) => {
   const status = getStatusData();
   const event = {
     type: "status",
@@ -308,10 +310,7 @@ export const isEngineActive = (): boolean => nativeEngine !== null;
 
 export const enable = async (
   payload: AutoDjEnablePayload,
-): Promise<
-  | { success: true; data: AutoDjEngineStatus }
-  | { success: false; error: string }
-> => {
+): Promise<{ success: true; data: AutoDjEngineStatus } | { success: false; error: string }> => {
   armed = true;
   try {
     invalidateSlots();
@@ -390,8 +389,7 @@ export const enable = async (
 };
 
 export const disable = async (): Promise<
-  | { success: true; data: AutoDjDisableResult }
-  | { success: false; error: string }
+  { success: true; data: AutoDjDisableResult } | { success: false; error: string }
 > => {
   armed = false;
   invalidateSlots();
@@ -437,7 +435,8 @@ export const disable = async (): Promise<
             track: metaTrack,
             trackId: metaTrack.id,
             source: handoff.source,
-            durationMs: toDisplayDurationMs(Math.round(metadata.duration * 1000)) || handoff.durationMs,
+            durationMs:
+              toDisplayDurationMs(Math.round(metadata.duration * 1000)) || handoff.durationMs,
             gain: 1,
             tempo: 1,
             detail: handoff.detail ?? toTrackDetail(metadata),
@@ -765,10 +764,7 @@ export const getCoverRawDataUrl = (): string | null => {
 export const loadCurrentTrack = async (
   source: string,
   options: LoadOptions = {},
-): Promise<
-  | { success: true; data: LoadResult }
-  | { success: false; error: string }
-> => {
+): Promise<{ success: true; data: LoadResult } | { success: false; error: string }> => {
   const autoPlay = options.autoPlay ?? true;
   const authoritative = options.meta ?? null;
   const seq = beginPlaybackLoad(authoritative);
@@ -827,11 +823,11 @@ export const loadCurrentTrack = async (
       engine.pause();
     }
     clearSlot(oldDeck);
-    const displayTitle = authoritative?.title ?? metadata.title ?? source.split(/[/\\]/).pop() ?? source;
-    const displayArtists: Artist[] =
-      authoritative?.artists?.length
-        ? authoritative.artists
-        : parseArtists(metadata.artist ?? "");
+    const displayTitle =
+      authoritative?.title ?? metadata.title ?? source.split(/[/\\]/).pop() ?? source;
+    const displayArtists: Artist[] = authoritative?.artists?.length
+      ? authoritative.artists
+      : parseArtists(metadata.artist ?? "");
     const displayAlbum = authoritative?.album?.name ?? parseAlbum(metadata.album ?? "")?.name ?? "";
     if (!authoritative) {
       deck.track = {

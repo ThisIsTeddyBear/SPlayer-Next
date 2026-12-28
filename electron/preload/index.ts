@@ -506,8 +506,7 @@ const api = {
       trackId: string,
       cueStartMs?: number,
       cueEndMs?: number,
-    ) =>
-      ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId, cueStartMs, cueEndMs),
+    ) => ipcRenderer.invoke("autoDj:analyze", source, fingerprint, trackId, cueStartMs, cueEndMs),
     getCachedAnalysis: (fingerprint: string) =>
       ipcRenderer.invoke("autoDj:getCachedAnalysis", fingerprint),
     getSummaries: (fingerprints: string[]) =>

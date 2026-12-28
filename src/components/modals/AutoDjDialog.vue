@@ -101,11 +101,13 @@ const setTransition = (value: TransitionDurationSetting): void => {
       >
         <div class="flex items-center justify-between gap-2">
           <span>
-            {{ store.currentAnalysis ? `${t("autoDj.bpm")}: ${bpm ?? "--"}` : t("autoDj.noAnalysis") }}
+            {{
+              store.currentAnalysis ? `${t("autoDj.bpm")}: ${bpm ?? "--"}` : t("autoDj.noAnalysis")
+            }}
           </span>
           <span v-if="camelot">
             {{ t("autoDj.key") }}: {{ camelot }}
-            <template v-if="musicalKey"> / {{ musicalKey }}</template>
+            <template v-if="musicalKey">/ {{ musicalKey }}</template>
           </span>
         </div>
         <div v-if="store.upcoming" class="flex flex-col gap-1">
@@ -125,10 +127,12 @@ const setTransition = (value: TransitionDurationSetting): void => {
             v-if="store.phase === 'armed' && store.upcoming.plan?.transitionDurationMs"
             class="tabular-nums"
           >
-            {{ t("autoDj.cuePreview", {
-              exit: formatTime(store.upcoming.plan.mixStartMs),
-              entry: formatTime(store.upcoming.plan.incomingStartMs),
-            }) }}
+            {{
+              t("autoDj.cuePreview", {
+                exit: formatTime(store.upcoming.plan.mixStartMs),
+                entry: formatTime(store.upcoming.plan.incomingStartMs),
+              })
+            }}
           </div>
           <div v-if="compatibility.length" class="flex flex-wrap gap-2 tabular-nums">
             {{ t("autoDj.compatibility") }}
@@ -146,7 +150,10 @@ const setTransition = (value: TransitionDurationSetting): void => {
           >
             {{ t("autoDj.mixNow") }}
           </SButton>
-          <div v-if="store.phase === 'mixing'" class="h-1 rounded-full bg-on-surface/10 overflow-hidden">
+          <div
+            v-if="store.phase === 'mixing'"
+            class="h-1 rounded-full bg-on-surface/10 overflow-hidden"
+          >
             <div
               class="h-full bg-primary"
               :style="{ width: `${Math.round(store.transitionProgress * 100)}%` }"
