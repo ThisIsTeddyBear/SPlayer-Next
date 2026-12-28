@@ -47,11 +47,7 @@ export const alignToDownbeat = (grid: BeatGrid, targetMs: number): number => {
 };
 
 /** 获取给定时间之后最近的乐句边界（默认 4 小节） */
-export const alignToPhrase = (
-  grid: BeatGrid,
-  targetMs: number,
-  phraseBars = 4,
-): number => {
+export const alignToPhrase = (grid: BeatGrid, targetMs: number, phraseBars = 4): number => {
   const beatsPerBar = Math.max(1, grid.beatsPerBar || 4);
   const phraseMs = grid.beatIntervalMs * beatsPerBar * phraseBars;
   if (!Number.isFinite(phraseMs) || phraseMs <= 0) return Math.max(0, targetMs);
@@ -138,9 +134,7 @@ export const selectMixCues = (input: CueInput) => {
   const nextSections = next && next.structure.confidence >= 0.5 ? next.structure.sections : [];
   const quick = trackLength === "quick";
   const canCut =
-    trackLength !== "full" &&
-    durationMs >= 45_000 &&
-    (quick || outGrid || sections.length > 0);
+    trackLength !== "full" && durationMs >= 45_000 && (quick || outGrid || sections.length > 0);
   const outro = current?.structure.outroStartMs ?? latest;
   let target = Math.max(outro, durationMs * 0.8);
   let radius = Math.min(16_000, durationMs * 0.1);

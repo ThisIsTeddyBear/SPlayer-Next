@@ -15,7 +15,18 @@ const MAX_TEMPO_DEVIATION = 0.05;
 const WEAK_TEMPO_DEVIATION = 0.12;
 
 const GENRE_GROUPS: string[][] = [
-  ["electronic", "edm", "dance", "house", "techno", "trance", "dubstep", "dnb", "drum and bass", "synthpop"],
+  [
+    "electronic",
+    "edm",
+    "dance",
+    "house",
+    "techno",
+    "trance",
+    "dubstep",
+    "dnb",
+    "drum and bass",
+    "synthpop",
+  ],
   ["rock", "metal", "punk", "grunge", "alternative", "indie rock"],
   ["pop", "kpop", "jpop", "cpop", "mandopop"],
   ["hip-hop", "hiphop", "rap", "trap", "r&b", "rnb", "soul"],
@@ -64,7 +75,9 @@ const genreSimilarity = (currentGenres: string[], candidateGenres: string[]): nu
 };
 
 const artistNames = (track: AutoDjCandidate["track"]): string[] => {
-  const names = (track.artists ?? []).map((artist) => artist.name.trim().toLowerCase()).filter(Boolean);
+  const names = (track.artists ?? [])
+    .map((artist) => artist.name.trim().toLowerCase())
+    .filter(Boolean);
   return [...new Set(names)];
 };
 
@@ -100,10 +113,7 @@ const candidateEnergy = (candidate: AutoDjCandidate): number | null => {
   return typeof energy === "number" && Number.isFinite(energy) ? energy : null;
 };
 
-const scoreBpm = (
-  currentBpm: number,
-  nextBpm: number,
-): { score: number; reason: string } => {
+const scoreBpm = (currentBpm: number, nextBpm: number): { score: number; reason: string } => {
   if (!(currentBpm > 0) || !(nextBpm > 0)) {
     return { score: NEUTRAL_SCORE, reason: "missing-bpm" };
   }
@@ -118,8 +128,7 @@ const scoreBpm = (
   }
   if (distance <= WEAK_TEMPO_DEVIATION) {
     const score =
-      0.75 *
-      (1 - (distance - MAX_TEMPO_DEVIATION) / (WEAK_TEMPO_DEVIATION - MAX_TEMPO_DEVIATION));
+      0.75 * (1 - (distance - MAX_TEMPO_DEVIATION) / (WEAK_TEMPO_DEVIATION - MAX_TEMPO_DEVIATION));
     return { score: Math.max(0, score), reason: "bpm-close" };
   }
   return { score: 0.05, reason: "bpm-far" };

@@ -1,8 +1,5 @@
 import type { SongSectionType, TrackAnalysis, TrackAnalysisSummary } from "@shared/types/autoDj";
-import {
-  AUTO_DJ_ANALYSIS_SCHEMA_VERSION,
-  AUTO_DJ_ANALYZER_VERSION,
-} from "@shared/types/autoDj";
+import { AUTO_DJ_ANALYSIS_SCHEMA_VERSION, AUTO_DJ_ANALYZER_VERSION } from "@shared/types/autoDj";
 import type { JsTrackAnalysis } from "@splayer/audio-engine";
 import { getEngine } from "@main/services/engine";
 import { playerLog } from "@main/utils/logger";
@@ -106,12 +103,7 @@ const runJob = (job: AnalysisJob): void => {
   const generation = getAutoDjAnalysisCacheGeneration();
   let native: Promise<JsTrackAnalysis>;
   try {
-    native = getEngine().analyzeAudio(
-      job.source,
-      job.fingerprint,
-      job.cueStartMs,
-      job.cueEndMs,
-    );
+    native = getEngine().analyzeAudio(job.source, job.fingerprint, job.cueStartMs, job.cueEndMs);
   } catch (error) {
     playerLog.warn(`Auto DJ analysis unavailable for ${job.trackId}:`, error);
     running--;

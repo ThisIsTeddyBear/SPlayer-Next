@@ -4,10 +4,7 @@ import type {
   TrackAnalysis,
   TrackAnalysisSummary,
 } from "@shared/types/autoDj";
-import {
-  AUTO_DJ_ANALYSIS_SCHEMA_VERSION,
-  AUTO_DJ_ANALYZER_VERSION,
-} from "@shared/types/autoDj";
+import { AUTO_DJ_ANALYSIS_SCHEMA_VERSION, AUTO_DJ_ANALYZER_VERSION } from "@shared/types/autoDj";
 import { playerLog } from "@main/utils/logger";
 import { getDb } from "@main/database";
 
@@ -90,11 +87,8 @@ export const getCachedAnalysis = (fingerprint: string): TrackAnalysis | undefine
         `SELECT data FROM auto_dj_analysis
          WHERE fingerprint = ? AND schema_version = ? AND analyzer_version = ?`,
       )
-      .get(
-        fingerprint,
-        AUTO_DJ_ANALYSIS_SCHEMA_VERSION,
-        AUTO_DJ_ANALYZER_VERSION,
-      ) as { data: string } | undefined;
+      .get(fingerprint, AUTO_DJ_ANALYSIS_SCHEMA_VERSION, AUTO_DJ_ANALYZER_VERSION) as
+      { data: string } | undefined;
     if (!row) return undefined;
     const parsed: unknown = JSON.parse(row.data);
     if (!isValidAnalysis(parsed) || parsed.fingerprint !== fingerprint) return undefined;
@@ -144,11 +138,7 @@ export const getAnalysisSummaries = (
            WHERE fingerprint IN (${placeholders})
              AND schema_version = ? AND analyzer_version = ?`,
         )
-        .all(
-          ...chunk,
-          AUTO_DJ_ANALYSIS_SCHEMA_VERSION,
-          AUTO_DJ_ANALYZER_VERSION,
-        ) as SummaryRow[];
+        .all(...chunk, AUTO_DJ_ANALYSIS_SCHEMA_VERSION, AUTO_DJ_ANALYZER_VERSION) as SummaryRow[];
       for (const row of rows) {
         if (
           isFiniteNumber(row.bpm) &&
@@ -156,10 +146,7 @@ export const getAnalysisSummaries = (
           isFiniteNumber(row.energy) &&
           isFiniteNumber(row.duration_ms)
         ) {
-          const camelot: CamelotKey | null = isValidCamelot(
-            row.camelot_number,
-            row.camelot_letter,
-          )
+          const camelot: CamelotKey | null = isValidCamelot(row.camelot_number, row.camelot_letter)
             ? {
                 number: row.camelot_number as number,
                 letter: row.camelot_letter as CamelotLetter,

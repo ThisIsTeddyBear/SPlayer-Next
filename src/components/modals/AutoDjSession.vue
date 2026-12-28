@@ -11,7 +11,7 @@ const archive = localforage.createInstance({ name: "splayer", storeName: "autoDj
 const keys = shallowRef<string[]>([]);
 const selected = ref("");
 const saved = shallowRef<Track[]>([]);
-const tracks = computed(() => selected.value ? saved.value : store.session);
+const tracks = computed(() => (selected.value ? saved.value : store.session));
 const pending = ref(false);
 const confirming = ref(false);
 const options = computed(() => [
@@ -44,7 +44,10 @@ const saveSet = async (): Promise<void> => {
   pending.value = true;
   try {
     const key = String(Date.now());
-    await archive.setItem(key, store.session.map((track) => toRaw(track)));
+    await archive.setItem(
+      key,
+      store.session.map((track) => toRaw(track)),
+    );
     keys.value = [key, ...keys.value];
     toast.success(t("autoDj.saved"));
   } catch {
@@ -75,7 +78,9 @@ const removeSet = async (): Promise<void> => {
 
 <template>
   <details class="text-on-surface">
-    <summary class="cursor-pointer text-sm">{{ t("autoDj.session") }} · {{ tracks.length }}</summary>
+    <summary class="cursor-pointer text-sm">
+      {{ t("autoDj.session") }} · {{ tracks.length }}
+    </summary>
     <div class="mt-3 flex flex-col gap-2">
       <SSelect
         :options="options"
@@ -85,7 +90,8 @@ const removeSet = async (): Promise<void> => {
       />
       <ol class="max-h-36 overflow-y-auto text-xs">
         <li v-for="(track, i) in tracks" :key="i" class="truncate py-1">
-          {{ i + 1 }}. {{ track.title }} · {{ track.artists.map((artist) => artist.name).join(", ") }}
+          {{ i + 1 }}. {{ track.title }} ·
+          {{ track.artists.map((artist) => artist.name).join(", ") }}
         </li>
       </ol>
       <div v-if="selected" class="flex gap-2">

@@ -72,10 +72,4 @@ export const getModeProfile = (mode: AutoDjMode): AutoDjModeProfile => {
 };
 
 /** 各模式用于创建/开始混合的稳定顺序，便于 UI 枚举 */
-export const AUTO_DJ_MODE_LIST: AutoDjMode[] = [
-  "smart",
-  "party",
-  "chill",
-  "energy",
-  "discovery",
-];
+export const AUTO_DJ_MODE_LIST: AutoDjMode[] = ["smart", "party", "chill", "energy", "discovery"];

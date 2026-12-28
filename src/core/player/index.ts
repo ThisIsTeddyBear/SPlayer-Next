@@ -866,10 +866,7 @@ export const prevTrack = async (): Promise<void> => {
   if (status.fmMode) return;
   if (queue.queueLength.value === 0) return;
   // Auto DJ 可能跨队列索引选曲，返回实际混出曲目而非简单 index - 1
-  const autoDjPrevious = takeAutoDjPreviousIndex(
-    status.currentTrack?.id,
-    queue.queue.value,
-  );
+  const autoDjPrevious = takeAutoDjPreviousIndex(status.currentTrack?.id, queue.queue.value);
   if (autoDjPrevious !== null) {
     status.playIndex = autoDjPrevious;
     announceTrackTransition("skip");
